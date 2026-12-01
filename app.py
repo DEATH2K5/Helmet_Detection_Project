@@ -511,7 +511,7 @@ with st.sidebar:
     selected_cam_label = st.selectbox("Chọn điểm giám sát:", cam_names, index=0)
 
     st.markdown("### ⚙️ Cấu Hình AI (YOLOv8)")
-    model_path = st.text_input("Đường dẫn trọng số:", value="models/best.pt")
+    model_path = st.text_input("Đường dẫn trọng số:", value="best.pt")
 
     conf_threshold = st.slider(
         "Ngưỡng tin cậy (Confidence):",
