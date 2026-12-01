@@ -1,0 +1,26 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Caches & Virtual Environments
+.pytest_cache/
+venv/
+env/
+ENV/
+.env
+
+# Streamlit & IDE configs
+.streamlit/secrets.toml
+.vscode/
+.idea/
+
+# Evidence photos & test runs
+evidence_photos/*.jpg
+runs/test_result/*
+*.zip
+*.csv
+
+# OS specific files
+.DS_Store
+Thumbs.db
