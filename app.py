@@ -39,12 +39,19 @@ ACCOUNTS = {
 VIOLATION_LABELS = {
     "no_helmet",
     "no helmet",
-    "without_helmet",
-    "without helmet",
-    "fashion_cap",
-    "fashion cap",
     "no-helmet",
     "nohelmet",
+    "without_helmet",
+    "without helmet",
+    "without-helmet",
+    "fashion_cap",
+    "fashion cap",
+    "fashion-cap",
+    "cap",
+    "hat",
+    "head",
+    "no_helm",
+    "unhelmeted",
 }
 
 HELMET_LABELS = {
@@ -53,6 +60,8 @@ HELMET_LABELS = {
     "with helmet",
     "with-helmet",
     "withhelmet",
+    "helm",
+    "safety_helmet",
 }
 
 DA_NANG_PREFIXES = ["43-C1", "43-D1", "43-E1", "43-F1", "43-G1", "43-K1"]
@@ -275,7 +284,7 @@ def render_top_banner_and_clock(subtitle_text, camera_loc):
     <head>
     <style>
         @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800&family=JetBrains+Mono:wght@600;700&display=swap');
-        * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }}
+        div {{ box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }}
         body {{ background: transparent; }}
         .banner {{
             background: radial-gradient(circle at 10% 18%, rgba(56, 189, 248, 0.30), transparent 40%),
@@ -502,10 +511,10 @@ def init_storage():
 
 
 def resolve_default_weights():
-    for path in ["models/best.pt", "best.pt", "yolov8n.pt"]:
+    for path in ["models/best.pt", "best.pt", "yolo11n.pt", "yolov8n.pt"]:
         if os.path.exists(path):
             return path
-    return "yolov8n.pt"
+    return "yolo11n.pt"
 
 
 @st.cache_resource
@@ -532,13 +541,30 @@ def get_class_label(model, cls_id):
     return str(cid)
 
 
-def classify_label_role(label):
-    norm = str(label).strip().lower()
-    if norm in VIOLATION_LABELS:
+def classify_label_role(label, treat_other_as_violation=False):
+    norm = str(label).strip().lower().replace("-", "_")
+    if norm in VIOLATION_LABELS or ("no" in norm and "helmet" in norm) or ("cap" in norm) or ("head" in norm):
         return "violation"
-    if norm in HELMET_LABELS:
+    if norm in HELMET_LABELS or ("helmet" in norm and "no" not in norm and "without" not in norm):
         return "helmet"
-    return "other"
+    return "violation" if treat_other_as_violation else "other"
+
+
+def _box_iou(box_a, box_b):
+    ax1, ay1, ax2, ay2 = box_a
+    bx1, by1, bx2, by2 = box_b
+    ix1 = max(ax1, bx1)
+    iy1 = max(ay1, by1)
+    ix2 = min(ax2, bx2)
+    iy2 = min(ay2, by2)
+    inter_w = max(0.0, ix2 - ix1)
+    inter_h = max(0.0, iy2 - iy1)
+    inter_area = inter_w * inter_h
+    if inter_area <= 0.0:
+        return 0.0
+    area_a = max(1.0, (ax2 - ax1) * (ay2 - ay1))
+    area_b = max(1.0, (bx2 - bx1) * (by2 - by1))
+    return inter_area / max(1e-6, area_a + area_b - inter_area)
 
 
 def infer_danang_plate(seed_key):
@@ -549,30 +575,26 @@ def infer_danang_plate(seed_key):
     return f"{prefix} {series}1-{num_part}"
 
 
-def filter_geometric_noise(detections, helmet_boxes, enabled=True):
+def filter_geometric_noise(detections, helmet_boxes, enabled=True, treat_other_as_violation=False):
     if not enabled:
         return detections
     cleaned = []
     for det in detections:
         x1, y1, x2, y2 = det["bbox"]
-        role = classify_label_role(det["label"])
+        role = classify_label_role(det["label"], treat_other_as_violation=treat_other_as_violation)
+        w = max(1.0, float(x2 - x1))
+        h = max(1.0, float(y2 - y1))
+
+        if w < 18.0 or h < 18.0 or (h / w) < 0.30:
+            continue
 
         if role == "violation":
-            w = max(1.0, float(x2 - x1))
-            h = max(1.0, float(y2 - y1))
-            if (h / w) < 0.60 and w < 110.0:
-                continue
-
-            cx_det = 0.5 * (x1 + x2)
-            under_helmet = False
-            for hx1, hy1, hx2, hy2 in helmet_boxes:
-                hw = max(1.0, float(hx2 - hx1))
-                cx_helm = 0.5 * (hx1 + hx2)
-                delta_y = y1 - hy2
-                if abs(cx_det - cx_helm) < 0.75 * hw and 0.0 <= delta_y < 50.0:
-                    under_helmet = True
+            duplicate_helmet = False
+            for hbox in helmet_boxes:
+                if _box_iou(det["bbox"], hbox) > 0.85:
+                    duplicate_helmet = True
                     break
-            if under_helmet:
+            if duplicate_helmet:
                 continue
 
         cleaned.append(det)
@@ -599,37 +621,45 @@ def extract_evidence_crop(frame_bgr, bbox, expand_factor=2.2):
     return frame_bgr[ny1:ny2, nx1:nx2].copy()
 
 
-def draw_detections_overlay(frame_bgr, clean_dets, cfg, is_video=False):
+def draw_detections_overlay(frame_bgr, clean_dets, cfg, is_video=False, batch_tag=""):
     overlay_mode = cfg["overlay_mode"]
+    treat_other = cfg.get("treat_other_as_violation", False)
     annotated = frame_bgr.copy()
 
     if overlay_mode == "Làm nổi bật vi phạm":
         annotated = (annotated.astype(np.float32) * 0.45).astype(np.uint8)
 
     violations = []
+    helmet_count = 0
     for idx, det in enumerate(clean_dets):
         x1, y1, x2, y2 = [int(v) for v in det["bbox"]]
         label = det["label"]
-        role = classify_label_role(label)
+        role = classify_label_role(label, treat_other_as_violation=treat_other)
         conf_pct = det["conf"] * 100.0
         tid = det.get("track_id")
         prefix_id = f"ID#{tid} " if (is_video and tid is not None) else ""
 
         if role == "helmet":
+            helmet_count += 1
             color = (34, 197, 94)
-            tag = f"{prefix_id}{label} {conf_pct:.1f}%"
+            tag = f"{prefix_id}Helmet ({label}) {conf_pct:.1f}%"
         elif role == "violation":
             color = (38, 38, 220)
             if overlay_mode == "Làm nổi bật vi phạm":
                 annotated[max(0, y1):y2, max(0, x1):x2] = frame_bgr[max(0, y1):y2, max(0, x1):x2]
 
-            seed = f"vid-{tid}" if (is_video and tid is not None) else f"img-{idx}-{x1}-{y1}"
+            seed = f"vid-{tid}" if (is_video and tid is not None) else f"img-{batch_tag}-{idx}-{x1}-{y1}"
             plate = infer_danang_plate(seed) if cfg["enable_anpr"] else "ANPR_OFF"
-            tag = f"{prefix_id}{label} {conf_pct:.1f}% | {plate}" if cfg["enable_anpr"] else f"{prefix_id}{label} {conf_pct:.1f}%"
+            display_label = label if str(label).strip().lower() in VIOLATION_LABELS else f"No_Helmet ({label})"
+            tag = (
+                f"{prefix_id}{display_label} {conf_pct:.1f}% | {plate}"
+                if cfg["enable_anpr"]
+                else f"{prefix_id}{display_label} {conf_pct:.1f}%"
+            )
 
             item = {
                 "bbox": det["bbox"],
-                "label": label,
+                "label": display_label,
                 "conf": det["conf"],
                 "plate": plate,
             }
@@ -644,11 +674,12 @@ def draw_detections_overlay(frame_bgr, clean_dets, cfg, is_video=False):
         if overlay_mode != "Chỉ khung & nhãn":
             cv2.putText(annotated, tag, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
 
-    return annotated, violations
+    return annotated, violations, helmet_count
 
 
-def analyze_image_frame(model, frame_bgr, cfg):
+def analyze_image_frame(model, frame_bgr, cfg, batch_tag=""):
     enhanced = preprocess_frame_enhancement(frame_bgr, cfg["enhance_mode"])
+    treat_other = cfg.get("treat_other_as_violation", False)
     results = model.predict(
         enhanced,
         conf=cfg["conf_thresh"],
@@ -673,16 +704,33 @@ def analyze_image_frame(model, frame_bgr, cfg):
                 "conf": float(cval),
             }
             raw_dets.append(item)
-            if classify_label_role(label) == "helmet":
+            if classify_label_role(label, treat_other_as_violation=treat_other) == "helmet":
                 helmet_boxes.append(item["bbox"])
 
-    clean_dets = filter_geometric_noise(raw_dets, helmet_boxes, enabled=cfg["geom_filter"])
-    annotated, violations = draw_detections_overlay(enhanced, clean_dets, cfg, is_video=False)
-    return annotated, violations, len(clean_dets)
+    clean_dets = filter_geometric_noise(
+        raw_dets,
+        helmet_boxes,
+        enabled=cfg["geom_filter"],
+        treat_other_as_violation=treat_other,
+    )
+    annotated, violations, helmet_count = draw_detections_overlay(
+        enhanced,
+        clean_dets,
+        cfg,
+        is_video=False,
+        batch_tag=batch_tag,
+    )
+    stats = {
+        "total": len(clean_dets),
+        "violations": len(violations),
+        "helmets": helmet_count,
+    }
+    return annotated, violations, stats
 
 
 def track_video_frame(model, frame_bgr, cfg):
     enhanced = preprocess_frame_enhancement(frame_bgr, cfg["enhance_mode"])
+    treat_other = cfg.get("treat_other_as_violation", False)
     results = model.track(
         enhanced,
         persist=True,
@@ -711,11 +759,16 @@ def track_video_frame(model, frame_bgr, cfg):
                 "track_id": int(tid),
             }
             raw_dets.append(item)
-            if classify_label_role(label) == "helmet":
+            if classify_label_role(label, treat_other_as_violation=treat_other) == "helmet":
                 helmet_boxes.append(item["bbox"])
 
-    clean_dets = filter_geometric_noise(raw_dets, helmet_boxes, enabled=cfg["geom_filter"])
-    annotated, violations = draw_detections_overlay(enhanced, clean_dets, cfg, is_video=True)
+    clean_dets = filter_geometric_noise(
+        raw_dets,
+        helmet_boxes,
+        enabled=cfg["geom_filter"],
+        treat_other_as_violation=treat_other,
+    )
+    annotated, violations, _ = draw_detections_overlay(enhanced, clean_dets, cfg, is_video=True)
     return annotated, violations
 
 
@@ -960,84 +1013,166 @@ def render_login_screen():
 
 
 def render_detection_page(model, cfg):
-    st.subheader("Nhận diện ảnh tĩnh, Webcam & Nội suy biển số (ANPR)")
+    st.subheader("Nhận diện nhiều ảnh / Ảnh tĩnh, Webcam & Nội suy biển số (ANPR)")
     cls_list = get_model_classes_summary(model)
     if cls_list:
         st.caption(f"Nhãn trọng số hiện tại: {', '.join(cls_list)}")
 
-    mode = st.radio("Nguồn dữ liệu", ["Tải ảnh lên", "Chụp từ Webcam", "Ảnh mẫu trong dự án"], horizontal=True)
+    mode = st.radio("Nguồn dữ liệu", ["Tải nhiều ảnh lên", "Chụp từ Webcam", "Ảnh mẫu trong dự án"], horizontal=True)
 
-    frame_bgr = None
-    if mode == "Tải ảnh lên":
-        uploaded = st.file_uploader("Chọn ảnh hiện trường (.jpg, .png, .jpeg)", type=["jpg", "png", "jpeg"])
-        if uploaded is not None:
-            pil_img = Image.open(uploaded).convert("RGB")
-            frame_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    items = []
+    if mode == "Tải nhiều ảnh lên":
+        uploaded_list = st.file_uploader(
+            "Chọn một hoặc nhiều ảnh hiện trường (.jpg, .png, .jpeg, .jfif)",
+            type=["jpg", "png", "jpeg", "jfif"],
+            accept_multiple_files=True,
+        )
+        if uploaded_list:
+            for up in uploaded_list:
+                pil_img = Image.open(up).convert("RGB")
+                items.append((up.name, cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)))
     elif mode == "Chụp từ Webcam":
         cam_shot = st.camera_input("Chụp khung hình từ Webcam")
         if cam_shot is not None:
             pil_img = Image.open(cam_shot).convert("RGB")
-            frame_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+            items.append(("webcam_shot.jpg", cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)))
     else:
-        sample_files = [
-            f for f in ["cam_dau.jpg", "image(1).jpg", "images.png", "images(2).png"]
-            if os.path.exists(f)
-        ]
+        sample_files = sorted(
+            [
+                f for f in os.listdir(".")
+                if os.path.isfile(f) and f.lower().endswith((".jpg", ".jpeg", ".png", ".jfif"))
+            ]
+        )
         if sample_files:
-            chosen = st.selectbox("Chọn ảnh mẫu", sample_files)
-            frame_bgr = cv2.imread(chosen)
+            default_samples = [f for f in ["cam_dau.jpg", "image(1).jpg", "images.png", "images(2).png"] if f in sample_files]
+            if not default_samples:
+                default_samples = sample_files[:2]
+            chosen_list = st.multiselect("Chọn ảnh mẫu", sample_files, default=default_samples)
+            for name in chosen_list:
+                img_bgr = cv2.imread(name)
+                if img_bgr is not None:
+                    items.append((name, img_bgr))
         else:
             st.info("Chưa có ảnh mẫu trong thư mục dự án.")
 
-    if frame_bgr is not None:
-        annotated_bgr, violations, total_det = analyze_image_frame(model, frame_bgr, cfg)
-        log_session_action(f"Phân tích ảnh ({mode}): {total_det} đối tượng, {len(violations)} vi phạm")
+    if not items:
+        return
 
-        m1, m2, m3 = st.columns(3)
-        m1.metric("Đối tượng hợp lệ", total_det)
-        m2.metric("Vi phạm phát hiện", len(violations))
-        m3.metric("Chế độ hiển thị", cfg["overlay_mode"])
+    batch_results = []
+    batch_rows = []
+    tot_helmets = 0
+    tot_violations = 0
+    tot_objects = 0
 
-        c1, c2 = st.columns(2, gap="medium")
-        with c1:
-            st.image(bgr_to_rgb(frame_bgr), caption="Ảnh gốc đầu vào", use_container_width=True)
-        with c2:
-            st.image(bgr_to_rgb(annotated_bgr), caption="Kết quả nhận diện & lọc nhiễu hình học", use_container_width=True)
+    for idx_img, (img_name, frame_bgr) in enumerate(items, start=1):
+        annotated_bgr, violations, stats = analyze_image_frame(
+            model,
+            frame_bgr,
+            cfg,
+            batch_tag=f"{idx_img}-{img_name}",
+        )
+        tot_helmets += stats["helmets"]
+        tot_violations += stats["violations"]
+        tot_objects += stats["total"]
 
-        if violations:
-            st.markdown("#### Danh sách cảnh báo vi phạm")
-            for idx, v in enumerate(violations, start=1):
-                crop_bgr = extract_evidence_crop(frame_bgr, v["bbox"], expand_factor=cfg["expand_factor"])
-                saved_id = None
-                if cfg["auto_save"]:
-                    saved_id, _ = save_violation_record(
-                        camera_loc=cfg["camera_loc"],
-                        plate_number=v["plate"],
-                        behavior=v["label"],
-                        confidence=v["conf"],
-                        fine_info=FINE_POLICY,
-                        crop_bgr=crop_bgr,
-                    )
+        saved_ids_for_img = []
+        for v_idx, v in enumerate(violations, start=1):
+            crop_bgr = extract_evidence_crop(frame_bgr, v["bbox"], expand_factor=cfg["expand_factor"])
+            saved_id = None
+            if cfg["auto_save"]:
+                saved_id, _ = save_violation_record(
+                    camera_loc=cfg["camera_loc"],
+                    plate_number=v["plate"],
+                    behavior=v["label"],
+                    confidence=v["conf"],
+                    fine_info=FINE_POLICY,
+                    crop_bgr=crop_bgr,
+                )
+                saved_ids_for_img.append(saved_id)
 
-                card_left, card_right = st.columns([3.2, 1.0], gap="small")
-                with card_left:
-                    st.markdown(
-                        f"""
-                        <div class="alert-card">
-                            <div class="alert-head">
-                                <span class="alert-badge">#{idx} • {v['label']}</span>
-                                <span class="alert-plate">🚗 {v['plate']}</span>
+            batch_rows.append(
+                {
+                    "Ảnh": img_name,
+                    "STT": v_idx,
+                    "Hành vi": v["label"],
+                    "Biển số": v["plate"],
+                    "Độ tin cậy (%)": round(v["conf"] * 100.0, 1),
+                    "Mã hồ sơ": saved_id or "",
+                    "Trạm camera": cfg["camera_loc"],
+                }
+            )
+
+        batch_results.append(
+            {
+                "name": img_name,
+                "orig": frame_bgr,
+                "annot": annotated_bgr,
+                "violations": violations,
+                "stats": stats,
+                "saved_ids": saved_ids_for_img,
+            }
+        )
+
+    log_session_action(
+        f"Phân tích {len(items)} ảnh: {tot_objects} đối tượng, {tot_helmets} đội mũ, {tot_violations} vi phạm"
+    )
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Số ảnh đã xử lý", len(items))
+    m2.metric("Đội mũ bảo hiểm", tot_helmets)
+    m3.metric("Vi phạm (Không đội mũ)", tot_violations)
+    m4.metric("Tổng đối tượng hợp lệ", tot_objects)
+
+    if batch_rows:
+        batch_df = pd.DataFrame(batch_rows)
+        st.markdown("#### Bảng tổng hợp vi phạm trong lô ảnh")
+        st.dataframe(batch_df, use_container_width=True, hide_index=True)
+        st.download_button(
+            label="Xuất kết quả lô ảnh (.CSV)",
+            data=batch_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="dau_its_batch_violations.csv",
+            mime="text/csv",
+            on_click=log_session_action,
+            args=("Xuất kết quả lô ảnh CSV",),
+        )
+
+    st.markdown("#### Chi tiết từng ảnh")
+    for res in batch_results:
+        st_info = res["stats"]
+        header_txt = (
+            f"{res['name']} — Đội mũ: {st_info['helmets']} | "
+            f"Vi phạm: {st_info['violations']} | Tổng: {st_info['total']}"
+        )
+        with st.expander(header_txt, expanded=(len(batch_results) == 1)):
+            c1, c2 = st.columns(2, gap="medium")
+            with c1:
+                st.image(bgr_to_rgb(res["orig"]), caption=f"Ảnh gốc: {res['name']}", use_container_width=True)
+            with c2:
+                st.image(bgr_to_rgb(res["annot"]), caption=f"Kết quả nhận diện: {res['name']}", use_container_width=True)
+
+            if res["violations"]:
+                for v_idx, v in enumerate(res["violations"], start=1):
+                    crop_bgr = extract_evidence_crop(res["orig"], v["bbox"], expand_factor=cfg["expand_factor"])
+                    saved_tag = f" • Mã lưu: {res['saved_ids'][v_idx - 1]}" if v_idx - 1 < len(res["saved_ids"]) else ""
+                    card_left, card_right = st.columns([3.2, 1.0], gap="small")
+                    with card_left:
+                        st.markdown(
+                            f"""
+                            <div class="alert-card">
+                                <div class="alert-head">
+                                    <span class="alert-badge">#{v_idx} • {v['label']}</span>
+                                    <span class="alert-plate">🚗 {v['plate']}</span>
+                                </div>
+                                <div><strong>Độ tin cậy:</strong> {v['conf']*100:.1f}% • <strong>Trạm:</strong> {cfg['camera_loc']}</div>
+                                <div style="font-size:12px;color:#94a3b8;margin-top:4px;">{FINE_POLICY}{saved_tag}</div>
                             </div>
-                            <div><strong>Độ tin cậy:</strong> {v['conf']*100:.1f}% • <strong>Trạm:</strong> {cfg['camera_loc']}</div>
-                            <div style="font-size:12px;color:#94a3b8;margin-top:4px;">{FINE_POLICY}{f' • Mã lưu: {saved_id}' if saved_id else ''}</div>
-                        </div>
-                        """,
-                        unsafe_allow_html=True,
-                    )
-                with card_right:
-                    st.image(bgr_to_rgb(crop_bgr), caption="Crop bằng chứng", use_container_width=True)
-        else:
-            st.info("Không có đối tượng thuộc nhóm vi phạm (No_Helmet / Fashion_Cap) nào được phát hiện ở ngưỡng hiện tại.")
+                            """,
+                            unsafe_allow_html=True,
+                        )
+                    with card_right:
+                        st.image(bgr_to_rgb(crop_bgr), caption="Crop bằng chứng", use_container_width=True)
+            else:
+                st.info(f"Ảnh `{res['name']}` không có vi phạm ở ngưỡng hiện tại.")
 
 
 def render_video_page(model, cfg):
@@ -1303,7 +1438,7 @@ def render_about_page():
 
 def render_inference_sidebar(user_info):
     if "cfg_conf" not in st.session_state:
-        st.session_state["cfg_conf"] = 0.40
+        st.session_state["cfg_conf"] = 0.20
     if "cfg_iou" not in st.session_state:
         st.session_state["cfg_iou"] = 0.50
 
@@ -1319,20 +1454,20 @@ def render_inference_sidebar(user_info):
 
         p1, p2, p3 = st.columns(3)
         if p1.button("Nhạy", use_container_width=True):
-            st.session_state["cfg_conf"] = 0.25
+            st.session_state["cfg_conf"] = 0.15
             st.session_state["cfg_iou"] = 0.45
         if p2.button("Chuẩn", use_container_width=True):
-            st.session_state["cfg_conf"] = 0.40
+            st.session_state["cfg_conf"] = 0.25
             st.session_state["cfg_iou"] = 0.50
         if p3.button("Chặt", use_container_width=True):
-            st.session_state["cfg_conf"] = 0.55
+            st.session_state["cfg_conf"] = 0.45
             st.session_state["cfg_iou"] = 0.55
 
         weights_path = st.text_input("Trọng số mô hình (.pt)", value=resolve_default_weights())
         camera_options = [f"{c['Ma tram']} - {c['Vi tri']}" for c in DA_NANG_CAMERAS]
         camera_loc = st.selectbox("Trạm camera giám sát", camera_options)
 
-        conf_thresh = st.slider("Ngưỡng tin cậy (Conf)", 0.10, 0.90, st.session_state["cfg_conf"], 0.05)
+        conf_thresh = st.slider("Ngưỡng tin cậy (Conf)", 0.05, 0.90, st.session_state["cfg_conf"], 0.05)
         iou_thresh = st.slider("Ngưỡng gộp khung (IoU)", 0.20, 0.85, st.session_state["cfg_iou"], 0.05)
         imgsz = st.select_slider("Độ phân giải suy luận (imgsz)", options=[480, 640, 960, 1280], value=640)
         expand_factor = st.slider("Hệ số mở rộng vùng crop", 1.5, 3.0, 2.2, 0.1)
@@ -1348,13 +1483,18 @@ def render_inference_sidebar(user_info):
 
         st.markdown("**Bộ lọc & Lưu trữ**")
         geom_filter = st.checkbox("Lọc nhiễu hình học (cằm/cổ)", value=True)
+        treat_other_as_violation = st.checkbox(
+            "Coi nhãn lạ (ngoài Helmet) là vi phạm",
+            value=False,
+            help="Dùng khi file .pt đặt tên nhãn vi phạm khác chuẩn (vd: person/head không đội mũ).",
+        )
         enable_anpr = st.checkbox("Suy đoán biển số Đà Nẵng (ANPR)", value=True)
         auto_save = st.checkbox("Tự động lưu vào SQLite3", value=True)
 
-        if st.button("Đặt lại mặc định (0.40 / 0.50)", use_container_width=True):
-            st.session_state["cfg_conf"] = 0.40
+        if st.button("Đặt lại mặc định (0.20 / 0.50)", use_container_width=True):
+            st.session_state["cfg_conf"] = 0.20
             st.session_state["cfg_iou"] = 0.50
-            log_session_action("Đặt lại ngưỡng suy luận về mặc định 0.40 / 0.50")
+            log_session_action("Đặt lại ngưỡng suy luận về mặc định 0.20 / 0.50")
             st.rerun()
 
     return {
@@ -1367,6 +1507,7 @@ def render_inference_sidebar(user_info):
         "enhance_mode": enhance_mode,
         "overlay_mode": overlay_mode,
         "geom_filter": geom_filter,
+        "treat_other_as_violation": treat_other_as_violation,
         "enable_anpr": enable_anpr,
         "auto_save": auto_save,
     }
@@ -1400,7 +1541,7 @@ def main():
 
     tab1, tab2, tab3, tab4, tab5 = st.tabs(
         [
-            "Nhận diện Ảnh / Webcam",
+            "Nhận diện nhiều ảnh / Webcam",
             "Video ByteTrack & Tripwire",
             "Bản đồ GIS & Thống kê",
             "Hồ sơ SQLite3 & PDF",
