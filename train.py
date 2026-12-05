@@ -15,14 +15,15 @@ def resolve_weights(preferred_weights: str | None = None) -> str:
     candidates = [
         "models/best.pt",
         "best.pt",
-        "yolov8n.pt",
         "yolo11n.pt",
+        "yolo11s.pt",
+        "yolov8n.pt",
     ]
     for path in candidates:
         if os.path.exists(path):
             return path
 
-    return "yolov8n.pt"
+    return "yolo11n.pt"
 
 
 def resolve_data_yaml(data_yaml: str) -> str:
@@ -84,9 +85,10 @@ def train_model(
     """Huấn luyện mô hình phát hiện mũ bảo hiểm / vi phạm giao thông."""
     resolved_data = resolve_data_yaml(data_yaml)
     selected_weights = resolve_weights(weights)
+    os.makedirs(os.path.join(project_dir, run_name), exist_ok=True)
 
     print("==========================================")
-    print(" BẮT ĐẦU HUẤN LUYỆN MÔ HÌNH YOLO")
+    print(" BẮT ĐẦU HUẤN LUYỆN MÔ HÌNH YOLO11")
     print("==========================================")
     print(f"Dataset YAML : {resolved_data}")
     print(f"Weights đầu  : {selected_weights}")
@@ -128,7 +130,7 @@ def train_model(
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Huấn luyện mô hình phát hiện mũ bảo hiểm (Helmet Detection Project)"
+        description="Huấn luyện mô hình phát hiện mũ bảo hiểm (DAU ULTRA-ITS)"
     )
     parser.add_argument("--data", type=str, default="data/data.yaml", help="Đường dẫn file .yaml")
     parser.add_argument("--epochs", type=int, default=50, help="Số epoch")

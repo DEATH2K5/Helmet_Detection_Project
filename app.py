@@ -18,7 +18,7 @@ from PIL import Image
 from ultralytics import YOLO
 
 
-DB_PATH = "dau_its_enterprise.db"
+DB_PATH = "dau_ultra_its.db"
 EVIDENCE_DIR = "evidence_photos"
 FINE_POLICY = "Nghi dinh 123/2021/ND-CP & 168/2024/ND-CP (400.000 - 600.000 VND)"
 GITHUB_URL = "https://github.com/DEATH2K5/Helmet_Detection_Project"
@@ -1284,11 +1284,11 @@ def render_about_page():
     st.subheader("Thông tin đề tài, Kho lưu trữ GitHub & Nhật ký phiên")
     st.markdown(
         f"""
-        - **Hệ thống:** DAU ULTRA-ITS — Giám sát và phát hiện vi phạm giao thông thông minh
-        - **Học phần:** Trí tuệ nhân tạo (AIP202) — Khoa Công nghệ Thông tin, Trường Đại học Kiến trúc Đà Nẵng
-        - **Giảng viên hướng dẫn:** TS. Đỗ Phúc Hảo
-        - **Sinh viên thực hiện:** Đào Xuân Thành (`2351220210`) — Nguyễn Văn Vương (`2351220273`) — Lớp `23CT3`
-        - **Kho mã nguồn GitHub:** {GITHUB_URL}
+- **Hệ thống:** DAU ULTRA-ITS — Giám sát và phát hiện vi phạm giao thông thông minh
+- **Học phần:** Trí tuệ nhân tạo (AIP202) — Khoa Công nghệ Thông tin, Trường Đại học Kiến trúc Đà Nẵng
+- **Giảng viên hướng dẫn:** TS. Đỗ Phúc Hảo
+- **Sinh viên thực hiện:** Đào Xuân Thành (`2351220210` — Lớp `23CT3`) và Nguyễn Văn Vương (`2351220273` — Lớp `23CT4`)
+- **Kho mã nguồn GitHub:** {GITHUB_URL}
         """
     )
 

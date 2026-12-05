@@ -3,8 +3,12 @@
 import os
 import time
 from datetime import datetime
+from typing import Optional, Tuple
 import cv2
 import numpy as np
+
+
+HELMET_CLASS_NAMES = {"helmet", "with_helmet", "with helmet", "with-helmet"}
 
 
 class FPSCalculator:
@@ -30,21 +34,22 @@ class FPSCalculator:
 
 def draw_detection_box(
     image: np.ndarray,
-    box: tuple,
+    box: Tuple[int, int, int, int],
     class_name: str,
     conf: float,
-    track_id: int = None,
+    track_id: Optional[int] = None,
 ) -> np.ndarray:
     """Vẽ bounding box thẩm mỹ cao với nền nhãn tương phản rõ nét."""
-    x1, y1, x2, y2 = box
+    x1, y1, x2, y2 = [int(v) for v in box]
+    norm_class = str(class_name).strip().lower()
 
-    # Màu sắc: Xanh lá (Có mũ), Đỏ đô (Không đội mũ)
-    if class_name == "helmet":
+    # Màu sắc: Xanh lá (Có mũ), Đỏ đô (Không đội mũ / Mũ thời trang / Vi phạm)
+    if norm_class in HELMET_CLASS_NAMES:
         box_color = (0, 200, 0)
     else:
         box_color = (0, 0, 220)
 
-    # 1. Vẽ khung chữ nhật bo góc viền
+    # 1. Vẽ khung chữ nhật
     cv2.rectangle(image, (x1, y1), (x2, y2), box_color, 2)
 
     # 2. Tạo nội dung nhãn
@@ -80,25 +85,37 @@ def draw_detection_box(
 
 
 def save_violation_crop(
-    image: np.ndarray, box: tuple, save_dir: str = "captured_violations"
-) -> str:
+    image: np.ndarray,
+    box: Tuple[int, int, int, int],
+    save_dir: str = "evidence_photos",
+) -> Optional[str]:
     """Cắt và lưu bằng chứng người vi phạm kèm mốc thời gian."""
+    if image is None or image.size == 0:
+        return None
+
     os.makedirs(save_dir, exist_ok=True)
-    x1, y1, x2, y2 = box
-    h, w, _ = image.shape
+    x1, y1, x2, y2 = [int(v) for v in box]
+    h, w = image.shape[:2]
 
     # Mở rộng biên an toàn 15% để thấy rõ ngữ cảnh người lái
-    pad_x = int((x2 - x1) * 0.15)
-    pad_y = int((y2 - y1) * 0.15)
+    pad_x = int(max(1, x2 - x1) * 0.15)
+    pad_y = int(max(1, y2 - y1) * 0.15)
 
     nx1 = max(0, x1 - pad_x)
     ny1 = max(0, y1 - pad_y)
     nx2 = min(w, x2 + pad_x)
     ny2 = min(h, y2 + pad_y)
 
+    if nx2 <= nx1 or ny2 <= ny1:
+        return None
+
     crop = image[ny1:ny2, nx1:nx2]
+    if crop.size == 0:
+        return None
+
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
     file_path = os.path.join(save_dir, f"violation_{timestamp}.jpg")
 
-    cv2.imwrite(file_path, crop)
-    return file_path
+    if cv2.imwrite(file_path, crop):
+        return file_path
+    return None

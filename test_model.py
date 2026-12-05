@@ -5,12 +5,26 @@ from ultralytics import YOLO
 
 
 def get_model_path(preferred_path=None):
-    if preferred_path and os.path.exists(preferred_path):
-        return preferred_path
-    for p in ["models/best.pt", "best.pt", "yolov8n.pt", "yolo11n.pt"]:
+    if preferred_path:
+        if os.path.exists(preferred_path):
+            return preferred_path
+        raise FileNotFoundError(
+            f"Không tìm thấy tệp trọng số: '{preferred_path}'."
+        )
+    for p in ["models/best.pt", "best.pt", "yolo11n.pt", "yolov8n.pt"]:
         if os.path.exists(p):
             return p
-    return "yolov8n.pt"
+    return "yolo11n.pt"
+
+
+def configure_model_labels(model):
+    if hasattr(model, "names") and isinstance(model.names, dict) and len(model.names) == 3:
+        model.names = {
+            0: "Helmet",
+            1: "No_Helmet",
+            2: "Fashion_Cap",
+        }
+    return model
 
 
 def test_on_image(model, image_path, output_path="runs/test_image_out.jpg", conf=0.40, iou=0.50, imgsz=640):
@@ -39,6 +53,10 @@ def test_on_video(model, video_path, output_path="runs/test_video_out.mp4", conf
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    if width <= 0 or height <= 0:
+        cap.release()
+        print(f"[WARN] Kích thước khung hình video không hợp lệ: {video_path}")
+        return None
 
     out_dir = os.path.dirname(output_path)
     if out_dir:
@@ -82,7 +100,7 @@ if __name__ == "__main__":
     args = parse_args()
     weights = get_model_path(args.weights)
     print(f"[INFO] Đang sử dụng trọng số: {weights}")
-    model = YOLO(weights)
+    model = configure_model_labels(YOLO(weights))
     img_out = test_on_image(model, args.image, conf=args.conf, iou=args.iou, imgsz=args.imgsz)
     vid_out = test_on_video(model, args.video, conf=args.conf, iou=args.iou, imgsz=args.imgsz)
     print("Image output:", img_out)
