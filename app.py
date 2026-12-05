@@ -4,995 +4,1421 @@ import os
 import random
 import sqlite3
 import tempfile
-from datetime import datetime
+import unicodedata
 import zipfile
+from datetime import datetime
+import altair as alt
 import cv2
-from fpdf import FPDF
 import numpy as np
 import pandas as pd
-from PIL import Image
 import streamlit as st
+import streamlit.components.v1 as components
+from fpdf import FPDF
+from PIL import Image
 from ultralytics import YOLO
 
-# ==============================================================================
-# 1. CẤU HÌNH TRANG & GIAO DIỆN DARK GLASSMORPHISM (DAU ULTRA-ITS)
-# ==============================================================================
-st.set_page_config(
-    page_title="DAU ULTRA-ITS | Intelligent Traffic Surveillance",
-    page_icon="🚔",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
 
-st.markdown(
-    """
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
-        .stApp {
-            background: radial-gradient(circle at 85% 10%, #0f172a 0%, #040711 100%);
-            color: #f8fafc;
-            font-family: 'Inter', sans-serif;
-        }
-
-        /* Banner Header chính */
-        .hero-banner {
-            background: linear-gradient(135deg, rgba(15, 23, 42, 0.92) 0%, rgba(30, 58, 138, 0.85) 55%, rgba(6, 182, 212, 0.78) 100%);
-            backdrop-filter: blur(16px);
-            border: 1px solid rgba(56, 189, 248, 0.35);
-            border-radius: 16px;
-            padding: 20px 26px;
-            margin-bottom: 20px;
-            box-shadow: 0 12px 32px -6px rgba(2, 132, 199, 0.4);
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-        }
-
-        .status-pill {
-            background: rgba(6, 78, 59, 0.8);
-            border: 1px solid #10b981;
-            color: #6ee7b7;
-            padding: 6px 14px;
-            border-radius: 999px;
-            font-size: 12px;
-            font-weight: 700;
-            letter-spacing: 0.6px;
-            white-space: nowrap;
-        }
-
-        /* Thẻ KPI Metric */
-        .kpi-box {
-            background: rgba(15, 23, 42, 0.78);
-            backdrop-filter: blur(12px);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-top: 3px solid #38bdf8;
-            border-radius: 14px;
-            padding: 15px 16px;
-            text-align: center;
-            box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
-            transition: transform 0.2s ease;
-        }
-        .kpi-box:hover {
-            transform: translateY(-2px);
-            border-color: rgba(56, 189, 248, 0.45);
-        }
-        .kpi-label {
-            font-size: 11px;
-            text-transform: uppercase;
-            letter-spacing: 0.9px;
-            color: #94a3b8;
-            font-weight: 700;
-        }
-        .kpi-value {
-            font-size: 26px;
-            font-weight: 800;
-            margin-top: 5px;
-            color: #ffffff;
-        }
-
-        /* Thẻ thông tin học thuật */
-        .info-card {
-            background: rgba(15, 23, 42, 0.68);
-            border: 1px solid rgba(148, 163, 184, 0.16);
-            border-left: 4px solid #38bdf8;
-            border-radius: 10px;
-            padding: 18px 22px;
-            font-size: 13.5px;
-            line-height: 1.75;
-        }
-
-        /* Sidebar */
-        [data-testid="stSidebar"] {
-            background-color: #060a14;
-            border-right: 1px solid rgba(148, 163, 184, 0.12);
-        }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
-
-# ==============================================================================
-# 2. CƠ SỞ DỮ LIỆU SQLITE3, GIS ĐÀ NẴNG & HÀM XUẤT BIÊN BẢN PDF
-# ==============================================================================
+DB_PATH = "dau_its_enterprise.db"
 EVIDENCE_DIR = "evidence_photos"
-DB_PATH = "dau_ultra_its.db"
-os.makedirs(EVIDENCE_DIR, exist_ok=True)
+FINE_POLICY = "Nghi dinh 123/2021/ND-CP & 168/2024/ND-CP (400.000 - 600.000 VND)"
+GITHUB_URL = "https://github.com/DEATH2K5/Helmet_Detection_Project"
 
-# Tọa độ các nút giao thông trọng điểm tại TP. Đà Nẵng
-DANANG_CAMERAS = [
-    {
-        "cam_id": "CAM-DAU-01",
-        "name": "Cổng Trường ĐH Kiến trúc Đà Nẵng (566 Núi Thành)",
-        "lat": 16.0320,
-        "lon": 108.2212,
-        "status": "ONLINE",
-        "fps": 30,
+ACCOUNTS = {
+    "admin": {
+        "password_hash": hashlib.sha256("dau2026".encode("utf-8")).hexdigest(),
+        "full_name": "Dao Xuan Thanh (Admin)",
+        "role": "Quan tri vien he thong ITS",
     },
-    {
-        "cam_id": "CAM-DAU-02",
-        "name": "Ngã tư Nguyễn Hữu Thọ – Duy Tân",
-        "lat": 16.0472,
-        "lon": 108.2105,
-        "status": "ONLINE",
-        "fps": 28,
+    "canbo": {
+        "password_hash": hashlib.sha256("aip2026".encode("utf-8")).hexdigest(),
+        "full_name": "Can bo Dieu hanh Giao thong",
+        "role": "Giam sat & Xu ly ho so",
     },
-    {
-        "cam_id": "CAM-DAU-03",
-        "name": "Nút giao Cầu Rồng – Đường 2/9",
-        "lat": 16.0611,
-        "lon": 108.2236,
-        "status": "ONLINE",
-        "fps": 30,
-    },
-    {
-        "cam_id": "CAM-DAU-04",
-        "name": "Nút giao Lê Duẩn – Ông Ích Khiêm",
-        "lat": 16.0715,
-        "lon": 108.2148,
-        "status": "ONLINE",
-        "fps": 25,
-    },
-    {
-        "cam_id": "CAM-DAU-05",
-        "name": "Nút giao thông Ngã Ba Huế",
-        "lat": 16.0668,
-        "lon": 108.1835,
-        "status": "ONLINE",
-        "fps": 30,
-    },
+}
+
+VIOLATION_LABELS = {
+    "no_helmet",
+    "no helmet",
+    "without_helmet",
+    "without helmet",
+    "fashion_cap",
+    "fashion cap",
+    "no-helmet",
+    "nohelmet",
+}
+
+HELMET_LABELS = {
+    "helmet",
+    "with_helmet",
+    "with helmet",
+    "with-helmet",
+    "withhelmet",
+}
+
+DA_NANG_PREFIXES = ["43-C1", "43-D1", "43-E1", "43-F1", "43-G1", "43-K1"]
+
+DA_NANG_CAMERAS = [
+    {"Ma tram": "CAM-DAU-01", "Vi tri": "Cong Truong DH Kien truc Da Nang (566 Nui Thanh)", "lat": 16.0320, "lon": 108.2212},
+    {"Ma tram": "CAM-DAU-02", "Vi tri": "Nga tu Nguyen Huu Tho - Duy Tan", "lat": 16.0472, "lon": 108.2105},
+    {"Ma tram": "CAM-DAU-03", "Vi tri": "Nut giao Cau Rong - Duong 2/9", "lat": 16.0611, "lon": 108.2236},
+    {"Ma tram": "CAM-DAU-04", "Vi tri": "Nut giao Le Duan - Ong Ich Khiem", "lat": 16.0715, "lon": 108.2148},
+    {"Ma tram": "CAM-DAU-05", "Vi tri": "Nut giao thong Nga Ba Hue", "lat": 16.0668, "lon": 108.1835},
 ]
 
 
-def init_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            CREATE TABLE IF NOT EXISTS violations (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                record_id TEXT UNIQUE,
-                timestamp TEXT,
-                camera_loc TEXT,
-                plate_number TEXT,
-                behavior TEXT,
-                confidence REAL,
-                fine_info TEXT,
-                image_path TEXT
-            )
-            """
+def to_ascii_safe(text):
+    if text is None:
+        return ""
+    s = str(text).replace("Đ", "D").replace("đ", "d")
+    normalized = unicodedata.normalize("NFKD", s)
+    return normalized.encode("ascii", "ignore").decode("ascii")
+
+
+def log_session_action(message):
+    if "audit_logs" not in st.session_state:
+        st.session_state["audit_logs"] = []
+    stamp = datetime.now().strftime("%H:%M:%S")
+    st.session_state["audit_logs"].insert(0, f"[{stamp}] {message}")
+    st.session_state["audit_logs"] = st.session_state["audit_logs"][:20]
+
+
+def inject_cyber_its_theme():
+    st.markdown(
+        """
+        <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap');
+
+        html, body, [class*="css"] {
+            font-family: 'Inter', sans-serif;
+            color: #e2e8f0;
+        }
+
+        [data-testid="stHeader"] {
+            background: rgba(5, 11, 24, 0.72) !important;
+            backdrop-filter: blur(10px);
+        }
+
+        [data-testid="stAppViewContainer"] {
+            background-color: #060c18;
+            background-image:
+                radial-gradient(circle at 15% 12%, rgba(14, 165, 233, 0.16), transparent 36%),
+                radial-gradient(circle at 86% 20%, rgba(239, 68, 68, 0.14), transparent 38%),
+                radial-gradient(circle at 50% 92%, rgba(99, 102, 241, 0.14), transparent 45%),
+                linear-gradient(rgba(148, 163, 184, 0.045) 1px, transparent 1px),
+                linear-gradient(90deg, rgba(148, 163, 184, 0.045) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 100% 100%, 36px 36px, 36px 36px;
+        }
+
+        section[data-testid="stSidebar"] {
+            background: linear-gradient(180deg, #091224 0%, #0d1930 60%, #121229 100%) !important;
+            border-right: 1px solid rgba(56, 189, 248, 0.18);
+        }
+
+        section[data-testid="stSidebar"] * {
+            color: #e2e8f0;
+        }
+
+        .main .block-container {
+            padding-top: 0.9rem;
+            padding-bottom: 2.6rem;
+            max-width: 1380px;
+        }
+
+        h1, h2, h3, h4, p, label, span, div {
+            color: #e2e8f0;
+        }
+
+        .telemetry-strip {
+            background: linear-gradient(90deg, rgba(11, 22, 43, 0.92) 0%, rgba(18, 33, 61, 0.92) 50%, rgba(11, 22, 43, 0.92) 100%);
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            border-radius: 13px;
+            padding: 10px 16px;
+            margin-bottom: 16px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            flex-wrap: wrap;
+            gap: 10px;
+            color: #e2e8f0;
+            font-size: 12.5px;
+            box-shadow: 0 10px 26px -14px rgba(0, 0, 0, 0.65);
+        }
+
+        .telemetry-pill {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11.5px;
+            font-weight: 600;
+            padding: 3px 10px;
+            border-radius: 999px;
+            background: rgba(56, 189, 248, 0.16);
+            color: #7dd3fc;
+            border: 1px solid rgba(56, 189, 248, 0.35);
+        }
+
+        .alert-card {
+            background: linear-gradient(135deg, rgba(28, 15, 29, 0.92) 0%, rgba(15, 23, 42, 0.94) 100%);
+            border: 1px solid rgba(248, 113, 113, 0.35);
+            border-left: 5px solid #ef4444;
+            border-radius: 14px;
+            padding: 14px 16px;
+            margin-bottom: 12px;
+            box-shadow: 0 10px 26px -12px rgba(239, 68, 68, 0.25);
+        }
+
+        .alert-head {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 6px;
+        }
+
+        .alert-badge {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 11px;
+            font-weight: 700;
+            color: #fca5a5;
+            background: rgba(239, 68, 68, 0.22);
+            border: 1px solid rgba(248, 113, 113, 0.35);
+            padding: 3px 9px;
+            border-radius: 999px;
+        }
+
+        .alert-plate {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 13px;
+            font-weight: 700;
+            color: #f8fafc;
+            background: rgba(15, 23, 42, 0.85);
+            padding: 3px 10px;
+            border-radius: 8px;
+            border: 1px solid rgba(148, 163, 184, 0.35);
+        }
+
+        .login-card {
+            max-width: 460px;
+            margin: 24px auto;
+            padding: 28px 30px;
+            border-radius: 18px;
+            background: linear-gradient(160deg, rgba(13, 25, 48, 0.95) 0%, rgba(19, 22, 46, 0.96) 100%);
+            border: 1px solid rgba(56, 189, 248, 0.28);
+            box-shadow: 0 24px 52px -16px rgba(0, 0, 0, 0.72);
+        }
+
+        div[data-testid="stMetric"] {
+            background: linear-gradient(160deg, rgba(13, 25, 48, 0.90) 0%, rgba(10, 18, 36, 0.92) 100%);
+            border: 1px solid rgba(148, 163, 184, 0.20);
+            border-top: 3px solid #38bdf8;
+            border-radius: 14px;
+            padding: 14px 16px;
+            box-shadow: 0 10px 24px -14px rgba(0, 0, 0, 0.65);
+        }
+
+        div[data-testid="stMetric"] label {
+            color: #94a3b8 !important;
+            font-size: 12px !important;
+            font-weight: 600 !important;
+        }
+
+        div[data-testid="stMetric"] div[data-testid="stMetricValue"] {
+            font-family: 'JetBrains Mono', monospace;
+            color: #f8fafc !important;
+            font-size: 24px !important;
+            font-weight: 700 !important;
+        }
+
+        .stTabs [data-baseweb="tab-list"] {
+            gap: 6px;
+            background: rgba(15, 23, 42, 0.85);
+            border: 1px solid rgba(148, 163, 184, 0.16);
+            padding: 6px;
+            border-radius: 13px;
+            margin-bottom: 14px;
+        }
+
+        .stTabs [data-baseweb="tab"] {
+            border-radius: 9px;
+            padding: 8px 15px;
+            font-weight: 600;
+            font-size: 13px;
+            color: #94a3b8;
+        }
+
+        .stTabs [aria-selected="true"] {
+            background: linear-gradient(135deg, #0284c7 0%, #2563eb 100%) !important;
+            color: #ffffff !important;
+            box-shadow: 0 6px 16px rgba(2, 132, 199, 0.35);
+        }
+
+        div[data-testid="stFileUploaderDropzone"] {
+            background: rgba(13, 25, 48, 0.75) !important;
+            border: 1px dashed rgba(56, 189, 248, 0.45) !important;
+            border-radius: 14px !important;
+        }
+
+        div[data-testid="stImage"] img {
+            border-radius: 12px;
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            box-shadow: 0 12px 26px -14px rgba(0, 0, 0, 0.75);
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
+def render_top_banner_and_clock(subtitle_text, camera_loc):
+    safe_cam = to_ascii_safe(camera_loc)
+    html_code = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@500;700;800&family=JetBrains+Mono:wght@600;700&display=swap');
+        * {{ box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }}
+        body {{ background: transparent; }}
+        .banner {{
+            background: radial-gradient(circle at 10% 18%, rgba(56, 189, 248, 0.30), transparent 40%),
+                        radial-gradient(circle at 55% 10%, rgba(168, 85, 247, 0.22), transparent 38%),
+                        radial-gradient(circle at 90% 85%, rgba(239, 68, 68, 0.30), transparent 45%),
+                        linear-gradient(135deg, #050a14 0%, #0d1d3a 55%, #1d112b 100%);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            border-radius: 18px;
+            padding: 18px 24px;
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 16px;
+            color: #ffffff;
+        }}
+        .badge {{
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: 0.9px;
+            text-transform: uppercase;
+            color: #38bdf8;
+            background: rgba(56, 189, 248, 0.14);
+            border: 1px solid rgba(56, 189, 248, 0.35);
+            padding: 3px 10px;
+            border-radius: 999px;
+            margin-bottom: 6px;
+        }}
+        .dot {{
+            width: 7px;
+            height: 7px;
+            border-radius: 50%;
+            background: #22c55e;
+            box-shadow: 0 0 10px #22c55e;
+        }}
+        .title {{
+            font-size: 21px;
+            font-weight: 800;
+            color: #ffffff;
+            margin-bottom: 4px;
+        }}
+        .sub {{
+            font-size: 12.5px;
+            color: #cbd5e1;
+        }}
+        .clock-box {{
+            background: rgba(2, 6, 23, 0.82);
+            border: 1px solid rgba(56, 189, 248, 0.45);
+            border-radius: 14px;
+            padding: 10px 16px;
+            text-align: right;
+            min-width: 230px;
+        }}
+        .clock-hm {{
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 22px;
+            font-weight: 700;
+            color: #ffffff;
+            letter-spacing: 0.6px;
+        }}
+        .clock-dt {{
+            font-size: 11.5px;
+            font-weight: 600;
+            color: #38bdf8;
+            margin-top: 2px;
+        }}
+        .clock-loc {{
+            font-size: 11px;
+            color: #94a3b8;
+            margin-top: 4px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            max-width: 240px;
+        }}
+    </style>
+    </head>
+    <body>
+        <div class="banner">
+            <div>
+                <div class="badge"><span class="dot"></span> DAU ULTRA-ITS • AIP202</div>
+                <div class="title">Trung tâm Giám sát & Phát hiện Vi phạm Giao thông</div>
+                <div class="sub">{subtitle_text}</div>
+            </div>
+            <div class="clock-box">
+                <div class="clock-hm" id="live-time">00:00:00</div>
+                <div class="clock-dt" id="live-date">--/--/----</div>
+                <div class="clock-loc" title="{safe_cam}">📍 {safe_cam}</div>
+            </div>
+        </div>
+        <script>
+            function updateClock() {{
+                const now = new Date();
+                const pad = (n) => String(n).padStart(2, '0');
+                const days = ['Chủ nhật', 'Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7'];
+                document.getElementById('live-time').textContent =
+                    pad(now.getHours()) + ':' + pad(now.getMinutes()) + ':' + pad(now.getSeconds());
+                document.getElementById('live-date').textContent =
+                    days[now.getDay()] + ', ' + pad(now.getDate()) + '/' + pad(now.getMonth() + 1) + '/' + now.getFullYear();
+            }}
+            updateClock();
+            setInterval(updateClock, 1000);
+        </script>
+    </body>
+    </html>
+    """
+    components.html(html_code, height=122)
+
+
+def render_telemetry_strip(df, cfg):
+    latest_text = "Chưa có bản ghi vi phạm mới"
+    if not df.empty:
+        top_row = df.iloc[0]
+        latest_text = (
+            f"Mới nhất: {top_row.get('behavior', 'Vi phạm')} • "
+            f"BS: {top_row.get('plate_number', 'N/A')} • "
+            f"{top_row.get('timestamp', '')}"
         )
 
+    est_fine_m = len(df) * 0.5
+    st.markdown(
+        f"""
+        <div class="telemetry-strip">
+            <div>🟢 <strong>Nút biên:</strong> {cfg['imgsz']}px • {cfg['enhance_mode']}</div>
+            <div>🕒 {latest_text}</div>
+            <div class="telemetry-pill">SQLite3: {len(df)} hồ sơ • ~{est_fine_m:.1f}M VND</div>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
 
-def save_violation_db(
-    record_id, timestamp, camera_loc, plate_number, behavior, confidence, fine_info, image_path
-):
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute(
-            """
-            INSERT OR IGNORE INTO violations
-            (record_id, timestamp, camera_loc, plate_number, behavior, confidence, fine_info, image_path)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                record_id,
-                timestamp,
-                camera_loc,
-                plate_number,
-                behavior,
-                confidence,
-                fine_info,
-                image_path,
-            ),
+
+def preprocess_frame_enhancement(frame_bgr, mode="Bình thường"):
+    if mode == "Tăng tương phản CLAHE":
+        lab = cv2.cvtColor(frame_bgr, cv2.COLOR_BGR2LAB)
+        l_ch, a_ch, b_ch = cv2.split(lab)
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(8, 8))
+        cl = clahe.apply(l_ch)
+        merged = cv2.merge((cl, a_ch, b_ch))
+        return cv2.cvtColor(merged, cv2.COLOR_LAB2BGR)
+    if mode == "Làm nét ảnh":
+        kernel = np.array([[0, -1, 0], [-1, 5, -1], [0, -1, 0]], dtype=np.float32)
+        return cv2.filter2D(frame_bgr, -1, kernel)
+    return frame_bgr
+
+
+def init_storage():
+    os.makedirs(EVIDENCE_DIR, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        CREATE TABLE IF NOT EXISTS violations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            record_id TEXT UNIQUE NOT NULL,
+            timestamp TEXT NOT NULL,
+            camera_loc TEXT NOT NULL,
+            plate_number TEXT NOT NULL,
+            behavior TEXT NOT NULL,
+            confidence REAL NOT NULL,
+            fine_info TEXT NOT NULL,
+            image_path TEXT NOT NULL
         )
+        """
+    )
+
+    cursor.execute("PRAGMA table_info(violations)")
+    existing_cols = {row[1] for row in cursor.fetchall()}
+
+    required_columns = {
+        "record_id": "TEXT",
+        "timestamp": "TEXT",
+        "camera_loc": "TEXT",
+        "plate_number": "TEXT",
+        "behavior": "TEXT",
+        "confidence": "REAL DEFAULT 0.0",
+        "fine_info": "TEXT",
+        "image_path": "TEXT",
+    }
+
+    for col_name, col_def in required_columns.items():
+        if col_name not in existing_cols:
+            cursor.execute(f"ALTER TABLE violations ADD COLUMN {col_name} {col_def}")
+
+    cursor.execute("PRAGMA table_info(violations)")
+    existing_cols = {row[1] for row in cursor.fetchall()}
+
+    fallback_pairs = [
+        ("record_id", ["code", "ma_ho_so"]),
+        ("timestamp", ["time", "created_at", "thoi_gian"]),
+        ("camera_loc", ["location", "camera", "tram_camera", "station"]),
+        ("plate_number", ["plate", "bien_so", "license_plate"]),
+        ("behavior", ["violation", "hanh_vi", "label", "class_name"]),
+        ("confidence", ["conf", "do_tin_cay", "score"]),
+        ("fine_info", ["fine", "muc_phat", "quy_dinh"]),
+        ("image_path", ["image", "anh_bang_chung", "evidence_path"]),
+    ]
+
+    for target_col, src_candidates in fallback_pairs:
+        for src_col in src_candidates:
+            if src_col in existing_cols:
+                cursor.execute(
+                    f"""
+                    UPDATE violations
+                    SET {target_col} = {src_col}
+                    WHERE ({target_col} IS NULL OR {target_col} = '')
+                      AND {src_col} IS NOT NULL
+                    """
+                )
+                break
+
+    cursor.execute(
+        """
+        UPDATE violations
+        SET record_id = 'DAU-OLD-' || id
+        WHERE record_id IS NULL OR record_id = ''
+        """
+    )
+
+    conn.commit()
+    conn.close()
 
 
-def fetch_all_violations_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        df = pd.read_sql_query(
-            """
-            SELECT record_id AS "Mã Biên Bản",
-                   timestamp AS "Thời Gian",
-                   camera_loc AS "Trạm Giám Sát",
-                   plate_number AS "Biển Số (ANPR)",
-                   behavior AS "Hành Vi Vi Phạm",
-                   printf('%.1f%%', confidence * 100) AS "Độ Tin Cậy",
-                   fine_info AS "Mức Phạt Quy Định",
-                   image_path AS "Ảnh Bằng Chứng"
-            FROM violations
-            ORDER BY id DESC
-            """,
+def resolve_default_weights():
+    for path in ["models/best.pt", "best.pt", "yolov8n.pt"]:
+        if os.path.exists(path):
+            return path
+    return "yolov8n.pt"
+
+
+@st.cache_resource
+def load_model(weights_path):
+    return YOLO(weights_path)
+
+
+def get_model_classes_summary(model):
+    names = getattr(model, "names", {})
+    if isinstance(names, dict):
+        return [f"{k}: {v}" for k, v in names.items()]
+    if isinstance(names, (list, tuple)):
+        return [f"{i}: {v}" for i, v in enumerate(names)]
+    return []
+
+
+def get_class_label(model, cls_id):
+    cid = int(cls_id)
+    names = getattr(model, "names", {})
+    if isinstance(names, dict):
+        return str(names.get(cid, cid))
+    if isinstance(names, (list, tuple)) and 0 <= cid < len(names):
+        return str(names[cid])
+    return str(cid)
+
+
+def classify_label_role(label):
+    norm = str(label).strip().lower()
+    if norm in VIOLATION_LABELS:
+        return "violation"
+    if norm in HELMET_LABELS:
+        return "helmet"
+    return "other"
+
+
+def infer_danang_plate(seed_key):
+    rng = random.Random(str(seed_key))
+    prefix = rng.choice(DA_NANG_PREFIXES)
+    series = rng.choice("ABCDEFGHKLMNPSTUVXYZ")
+    num_part = f"{rng.randint(100, 999)}.{rng.randint(10, 99)}"
+    return f"{prefix} {series}1-{num_part}"
+
+
+def filter_geometric_noise(detections, helmet_boxes, enabled=True):
+    if not enabled:
+        return detections
+    cleaned = []
+    for det in detections:
+        x1, y1, x2, y2 = det["bbox"]
+        role = classify_label_role(det["label"])
+
+        if role == "violation":
+            w = max(1.0, float(x2 - x1))
+            h = max(1.0, float(y2 - y1))
+            if (h / w) < 0.60 and w < 110.0:
+                continue
+
+            cx_det = 0.5 * (x1 + x2)
+            under_helmet = False
+            for hx1, hy1, hx2, hy2 in helmet_boxes:
+                hw = max(1.0, float(hx2 - hx1))
+                cx_helm = 0.5 * (hx1 + hx2)
+                delta_y = y1 - hy2
+                if abs(cx_det - cx_helm) < 0.75 * hw and 0.0 <= delta_y < 50.0:
+                    under_helmet = True
+                    break
+            if under_helmet:
+                continue
+
+        cleaned.append(det)
+    return cleaned
+
+
+def extract_evidence_crop(frame_bgr, bbox, expand_factor=2.2):
+    h_img, w_img = frame_bgr.shape[:2]
+    x1, y1, x2, y2 = [int(v) for v in bbox]
+    box_h = max(20, y2 - y1)
+    box_w = max(20, x2 - x1)
+
+    pad_x = int(0.45 * box_w)
+    pad_top = int(0.25 * box_h)
+    pad_bottom = int(expand_factor * box_h)
+
+    nx1 = max(0, x1 - pad_x)
+    ny1 = max(0, y1 - pad_top)
+    nx2 = min(w_img, x2 + pad_x)
+    ny2 = min(h_img, y2 + pad_bottom)
+
+    if nx2 <= nx1 or ny2 <= ny1:
+        return frame_bgr.copy()
+    return frame_bgr[ny1:ny2, nx1:nx2].copy()
+
+
+def draw_detections_overlay(frame_bgr, clean_dets, cfg, is_video=False):
+    overlay_mode = cfg["overlay_mode"]
+    annotated = frame_bgr.copy()
+
+    if overlay_mode == "Làm nổi bật vi phạm":
+        annotated = (annotated.astype(np.float32) * 0.45).astype(np.uint8)
+
+    violations = []
+    for idx, det in enumerate(clean_dets):
+        x1, y1, x2, y2 = [int(v) for v in det["bbox"]]
+        label = det["label"]
+        role = classify_label_role(label)
+        conf_pct = det["conf"] * 100.0
+        tid = det.get("track_id")
+        prefix_id = f"ID#{tid} " if (is_video and tid is not None) else ""
+
+        if role == "helmet":
+            color = (34, 197, 94)
+            tag = f"{prefix_id}{label} {conf_pct:.1f}%"
+        elif role == "violation":
+            color = (38, 38, 220)
+            if overlay_mode == "Làm nổi bật vi phạm":
+                annotated[max(0, y1):y2, max(0, x1):x2] = frame_bgr[max(0, y1):y2, max(0, x1):x2]
+
+            seed = f"vid-{tid}" if (is_video and tid is not None) else f"img-{idx}-{x1}-{y1}"
+            plate = infer_danang_plate(seed) if cfg["enable_anpr"] else "ANPR_OFF"
+            tag = f"{prefix_id}{label} {conf_pct:.1f}% | {plate}" if cfg["enable_anpr"] else f"{prefix_id}{label} {conf_pct:.1f}%"
+
+            item = {
+                "bbox": det["bbox"],
+                "label": label,
+                "conf": det["conf"],
+                "plate": plate,
+            }
+            if tid is not None:
+                item["track_id"] = tid
+            violations.append(item)
+        else:
+            color = (234, 179, 8)
+            tag = f"{prefix_id}{label} {conf_pct:.1f}%"
+
+        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
+        if overlay_mode != "Chỉ khung & nhãn":
+            cv2.putText(annotated, tag, (x1, max(20, y1 - 8)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2)
+
+    return annotated, violations
+
+
+def analyze_image_frame(model, frame_bgr, cfg):
+    enhanced = preprocess_frame_enhancement(frame_bgr, cfg["enhance_mode"])
+    results = model.predict(
+        enhanced,
+        conf=cfg["conf_thresh"],
+        iou=cfg["iou_thresh"],
+        imgsz=cfg["imgsz"],
+        verbose=False,
+    )
+    boxes = results[0].boxes
+    raw_dets = []
+    helmet_boxes = []
+
+    if boxes is not None and len(boxes) > 0:
+        xyxy = boxes.xyxy.cpu().numpy()
+        cls_ids = boxes.cls.int().cpu().tolist()
+        confs = boxes.conf.cpu().tolist()
+
+        for coords, cid, cval in zip(xyxy, cls_ids, confs):
+            label = get_class_label(model, cid)
+            item = {
+                "bbox": [float(coords[0]), float(coords[1]), float(coords[2]), float(coords[3])],
+                "label": label,
+                "conf": float(cval),
+            }
+            raw_dets.append(item)
+            if classify_label_role(label) == "helmet":
+                helmet_boxes.append(item["bbox"])
+
+    clean_dets = filter_geometric_noise(raw_dets, helmet_boxes, enabled=cfg["geom_filter"])
+    annotated, violations = draw_detections_overlay(enhanced, clean_dets, cfg, is_video=False)
+    return annotated, violations, len(clean_dets)
+
+
+def track_video_frame(model, frame_bgr, cfg):
+    enhanced = preprocess_frame_enhancement(frame_bgr, cfg["enhance_mode"])
+    results = model.track(
+        enhanced,
+        persist=True,
+        tracker="bytetrack.yaml",
+        conf=cfg["conf_thresh"],
+        iou=cfg["iou_thresh"],
+        imgsz=cfg["imgsz"],
+        verbose=False,
+    )
+    boxes = results[0].boxes
+    raw_dets = []
+    helmet_boxes = []
+
+    if boxes is not None and len(boxes) > 0:
+        xyxy = boxes.xyxy.cpu().numpy()
+        cls_ids = boxes.cls.int().cpu().tolist()
+        confs = boxes.conf.cpu().tolist()
+        track_ids = boxes.id.int().cpu().tolist() if boxes.id is not None else list(range(1, len(boxes) + 1))
+
+        for coords, cid, cval, tid in zip(xyxy, cls_ids, confs, track_ids):
+            label = get_class_label(model, cid)
+            item = {
+                "bbox": [float(coords[0]), float(coords[1]), float(coords[2]), float(coords[3])],
+                "label": label,
+                "conf": float(cval),
+                "track_id": int(tid),
+            }
+            raw_dets.append(item)
+            if classify_label_role(label) == "helmet":
+                helmet_boxes.append(item["bbox"])
+
+    clean_dets = filter_geometric_noise(raw_dets, helmet_boxes, enabled=cfg["geom_filter"])
+    annotated, violations = draw_detections_overlay(enhanced, clean_dets, cfg, is_video=True)
+    return annotated, violations
+
+
+def save_violation_record(camera_loc, plate_number, behavior, confidence, fine_info, crop_bgr):
+    init_storage()
+    now = datetime.now()
+    record_id = f"DAU-{now.strftime('%Y%m%d-%H%M%S-%f')[:21]}"
+    timestamp = now.strftime("%Y-%m-%d %H:%M:%S")
+    image_path = os.path.join(EVIDENCE_DIR, f"{record_id}.jpg")
+    cv2.imwrite(image_path, crop_bgr)
+
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute(
+        """
+        INSERT INTO violations (
+            record_id, timestamp, camera_loc, plate_number,
+            behavior, confidence, fine_info, image_path
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (record_id, timestamp, camera_loc, plate_number, behavior, float(confidence), fine_info, image_path),
+    )
+    conn.commit()
+    conn.close()
+    log_session_action(f"Lưu hồ sơ {record_id} ({behavior} - {plate_number})")
+    return record_id, image_path
+
+
+def delete_single_record(record_id):
+    init_storage()
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("SELECT image_path FROM violations WHERE record_id = ?", (record_id,))
+    row = cursor.fetchone()
+    cursor.execute("DELETE FROM violations WHERE record_id = ?", (record_id,))
+    conn.commit()
+    conn.close()
+    if row and isinstance(row[0], str) and os.path.exists(row[0]):
+        try:
+            os.remove(row[0])
+        except Exception:
+            pass
+    log_session_action(f"Xóa hồ sơ {record_id}")
+
+
+def fetch_violations_df():
+    init_storage()
+    expected_cols = [
+        "id",
+        "record_id",
+        "timestamp",
+        "camera_loc",
+        "plate_number",
+        "behavior",
+        "confidence",
+        "fine_info",
+        "image_path",
+    ]
+    conn = sqlite3.connect(DB_PATH)
+    try:
+        tables_df = pd.read_sql_query(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='violations'",
             conn,
         )
+        if tables_df.empty:
+            conn.close()
+            return pd.DataFrame(columns=expected_cols)
+        df = pd.read_sql_query("SELECT * FROM violations ORDER BY rowid DESC", conn)
+    except Exception:
+        conn.close()
+        return pd.DataFrame(columns=expected_cols)
+    conn.close()
+
+    if df.empty:
+        for col in expected_cols:
+            if col not in df.columns:
+                df[col] = pd.Series(dtype="object")
+        return df
+
+    alias_map = {
+        "camera_loc": ["camera_loc", "location", "camera", "tram_camera", "station"],
+        "plate_number": ["plate_number", "plate", "bien_so", "license_plate"],
+        "behavior": ["behavior", "violation", "hanh_vi", "label", "class_name"],
+        "confidence": ["confidence", "conf", "do_tin_cay", "score"],
+        "timestamp": ["timestamp", "time", "created_at", "thoi_gian"],
+        "record_id": ["record_id", "code", "ma_ho_so", "id"],
+        "fine_info": ["fine_info", "fine", "muc_phat", "quy_dinh"],
+        "image_path": ["image_path", "image", "anh_bang_chung", "evidence_path"],
+    }
+
+    for target_col, candidates in alias_map.items():
+        if target_col not in df.columns:
+            found = next((c for c in candidates if c in df.columns), None)
+            if found is not None:
+                df[target_col] = df[found]
+            else:
+                df[target_col] = "N/A" if target_col != "confidence" else 0.0
+
+    df["confidence"] = pd.to_numeric(df["confidence"], errors="coerce").fillna(0.0)
+    if not df["confidence"].empty and df["confidence"].max() > 1.0:
+        df["confidence"] = df["confidence"] / 100.0
+
     return df
 
 
-def clear_all_violations_db():
-    with sqlite3.connect(DB_PATH) as conn:
-        conn.execute("DELETE FROM violations")
+def verify_admin_password(raw_password):
+    digest = hashlib.sha256(raw_password.encode("utf-8")).hexdigest()
+    return digest == ACCOUNTS["admin"]["password_hash"]
 
 
-def remove_accents(text):
-    import unicodedata
+def clear_all_violations():
+    init_storage()
+    conn = sqlite3.connect(DB_PATH)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM violations")
+    conn.commit()
+    conn.close()
 
-    text = text.replace("Đ", "D").replace("đ", "d")
-    return "".join(
-        c for c in unicodedata.normalize("NFD", text) if unicodedata.category(c) != "Mn"
-    )
+    if os.path.exists(EVIDENCE_DIR):
+        for fname in os.listdir(EVIDENCE_DIR):
+            fpath = os.path.join(EVIDENCE_DIR, fname)
+            if os.path.isfile(fpath):
+                os.remove(fpath)
+    log_session_action("Xóa toàn bộ cơ sở dữ liệu & ảnh bằng chứng")
+
+
+def build_evidence_zip():
+    init_storage()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if os.path.exists(EVIDENCE_DIR):
+            for fname in os.listdir(EVIDENCE_DIR):
+                fpath = os.path.join(EVIDENCE_DIR, fname)
+                if os.path.isfile(fpath):
+                    zf.write(fpath, arcname=fname)
+    buf.seek(0)
+    return buf.getvalue()
 
 
 def generate_violation_pdf(row):
-    """Tạo biên bản xử phạt hành chính PDF kèm ảnh hiện trường cắt cận cảnh."""
     pdf = FPDF()
     pdf.add_page()
-    pdf.set_auto_page_break(auto=True, margin=15)
 
-    # Quốc hiệu & Tiêu ngữ
-    pdf.set_font("Helvetica", "B", 12)
-    pdf.cell(0, 6, "CONG HOA XA HOI CHU NGHIA VIET NAM", ln=True, align="C")
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 6, "Doc lap - Tu do - Hanh phuc", ln=True, align="C")
-    pdf.cell(0, 4, "-----------------------------------------", ln=True, align="C")
-    pdf.ln(6)
-
-    # Tiêu đề biên bản
-    pdf.set_font("Helvetica", "B", 15)
-    pdf.cell(0, 8, "BIEN BAN GHI NHAN VI PHAM GIAO THONG TU DONG", ln=True, align="C")
-    pdf.set_font("Helvetica", "I", 10)
-    pdf.cell(
-        0,
-        6,
-        "He thong Giam sat Giao thong Thong minh DAU ULTRA-ITS (Dai hoc Kien truc Da Nang)",
-        ln=True,
-        align="C",
-    )
-    pdf.ln(8)
-
-    # Thông tin chi tiết
-    pdf.set_font("Helvetica", "", 11)
-    details = [
-        ("Ma ho so bien ban:", remove_accents(str(row["Mã Biên Bản"]))),
-        ("Thoi gian ghi nhan:", remove_accents(str(row["Thời Gian"]))),
-        ("Dia diem / Tram Camera:", remove_accents(str(row["Trạm Giám Sát"]))),
-        ("Bien so phuong tien (ANPR):", remove_accents(str(row["Biển Số (ANPR)"]))),
-        ("Hanh vi vi pham:", remove_accents(str(row["Hành Vi Vi Phạm"]))),
-        ("Do tin cay nhan dien AI:", remove_accents(str(row["Độ Tin Cậy"]))),
-        ("Can cu & Muc phat:", remove_accents(str(row["Mức Phạt Quy Định"]))),
+    unicode_font_candidates = [
+        "C:/Windows/Fonts/arial.ttf",
+        "C:/Windows/Fonts/tahoma.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
     ]
+    font_path = next((p for p in unicode_font_candidates if os.path.exists(p)), None)
+    use_unicode = False
 
-    for label, val in details:
-        pdf.set_font("Helvetica", "B", 11)
-        pdf.cell(65, 8, label, border=0)
-        pdf.set_font("Helvetica", "", 11)
-        pdf.cell(0, 8, val, ln=True)
+    if font_path:
+        try:
+            pdf.add_font("UniFont", "", font_path)
+            pdf.add_font("UniFont", "B", font_path)
+            use_unicode = True
+        except Exception:
+            use_unicode = False
 
+    def fmt_text(val):
+        s = "" if val is None else str(val)
+        return s if use_unicode else to_ascii_safe(s)
+
+    font_family = "UniFont" if use_unicode else "Helvetica"
+
+    pdf.set_font(font_family, "B", 12)
+    pdf.cell(0, 6, fmt_text("CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM"), ln=True, align="C")
+    pdf.cell(0, 6, fmt_text("Độc lập - Tự do - Hạnh phúc"), ln=True, align="C")
     pdf.ln(6)
-    pdf.set_font("Helvetica", "B", 11)
-    pdf.cell(0, 8, "HINH ANH BANG CHUNG TRICH XUAT TU CAMERA AI:", ln=True)
-    pdf.ln(2)
 
-    img_path = row["Ảnh Bằng Chứng"]
-    if os.path.exists(img_path):
+    pdf.set_font(font_family, "B", 14)
+    pdf.cell(0, 8, fmt_text("BIÊN BẢN GHI NHẬN VI PHẠM GIAO THÔNG TỰ ĐỘNG"), ln=True, align="C")
+    pdf.ln(4)
+
+    conf_val = float(pd.to_numeric(row.get("confidence", 0.0), errors="coerce") or 0.0)
+    conf_pct = conf_val * 100.0 if conf_val <= 1.0 else conf_val
+
+    pdf.set_font(font_family, "", 11)
+    lines = [
+        f"Mã hồ sơ: {row.get('record_id', '')}",
+        f"Thời gian ghi nhận: {row.get('timestamp', '')}",
+        f"Trạm camera: {row.get('camera_loc', '')}",
+        f"Biển số suy đoán: {row.get('plate_number', '')}",
+        f"Hành vi vi phạm: {row.get('behavior', '')}",
+        f"Độ tin cậy mô hình: {conf_pct:.1f}%",
+        f"Căn cứ xử phạt: {row.get('fine_info', '')}",
+    ]
+    for line in lines:
+        pdf.cell(0, 7, fmt_text(line), ln=True)
+
+    pdf.ln(4)
+    img_path = row.get("image_path", "")
+    if isinstance(img_path, str) and os.path.exists(img_path):
         pdf.image(img_path, x=55, w=95)
-        pdf.ln(4)
-
-    pdf.ln(8)
-    pdf.set_font("Helvetica", "I", 10)
-    pdf.multi_cell(
-        0,
-        6,
-        "Ghi chu: Du lieu duoc trich xuat tu dong boi mo hinh hoc sau YOLOv8. "
-        "Chu phuong tien vui long lien he co quan chuc nang de giai quyet theo quy dinh.",
-    )
 
     return bytes(pdf.output())
 
 
-def estimate_danang_plate():
-    """Sinh mã biển số mô phỏng khu vực Đà Nẵng (43) khi OCR chưa đọc rõ ký tự."""
-    prefixes = ["43D1", "43C1", "43E1", "43F1", "43G1", "43H1"]
-    return f"{random.choice(prefixes)}-{random.randint(100, 999)}.{random.randint(10, 99)}"
+def bgr_to_rgb(img_bgr):
+    return cv2.cvtColor(img_bgr, cv2.COLOR_BGR2RGB)
 
 
-init_db()
-
-# Khởi tạo Session State
-if "valid_count" not in st.session_state:
-    st.session_state.valid_count = 0
-if "violation_count" not in st.session_state:
-    st.session_state.violation_count = 0
-if "last_processed_image" not in st.session_state:
-    st.session_state.last_processed_image = None
-if "last_summary" not in st.session_state:
-    st.session_state.last_summary = None
-
-ADMIN_HASH = hashlib.sha256("dau2026".encode()).hexdigest()
-
-# ==============================================================================
-# 3. HÀM LÕI XỬ LÝ KHUNG HÌNH (TÍCH HỢP LỌC NHIỄU HÌNH HỌC & ANPR)
-# ==============================================================================
-def analyze_traffic_frame(
-    frame_bgr,
-    yolo_model,
-    conf_thres,
-    iou_thres,
-    camera_name,
-    auto_save_flag=True,
-    tripwire_y=None,
-):
-    annotated = frame_bgr.copy()
-    img_h, img_w = annotated.shape[:2]
-
-    if tripwire_y is not None:
-        cv2.line(annotated, (0, tripwire_y), (img_w, tripwire_y), (255, 242, 0), 2)
-        cv2.putText(
-            annotated,
-            "OPTICAL TRIPWIRE (VACH KIEM SOAT)",
-            (12, max(20, tripwire_y - 8)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.5,
-            (255, 242, 0),
-            1,
-            cv2.LINE_AA,
-        )
-
-    results = yolo_model.predict(
-        source=frame_bgr,
-        conf=conf_thres,
-        iou=iou_thres,
-        verbose=False,
+def render_login_screen():
+    render_top_banner_and_clock(
+        "Trường Đại học Kiến trúc Đà Nẵng • Khoa Công nghệ Thông tin • Học phần AIP202",
+        "Đà Nẵng • Cổng điều hành ITS",
     )
 
-    raw_helmets = []
-    raw_no_helmets = []
+    st.markdown('<div class="login-card">', unsafe_allow_html=True)
+    st.subheader("Đăng nhập điều hành")
+    st.caption("Tài khoản: `admin` / `dau2026` hoặc `canbo` / `aip2026`")
 
-    for box in results[0].boxes:
-        cls_id = int(box.cls[0])
-        conf = float(box.conf[0])
-        cls_name = yolo_model.names[cls_id].lower()
-        x1, y1, x2, y2 = map(int, box.xyxy[0])
+    with st.form("login_form"):
+        username = st.text_input("Tên đăng nhập", value="admin")
+        password = st.text_input("Mật khẩu", type="password", value="dau2026")
+        submitted = st.form_submit_button("Vào trung tâm điều hành", type="primary", use_container_width=True)
 
-        if cls_id in [1, 2, 3, 4, 5, 6, 8, 9, 10]:
-            continue
-        if "person" in cls_name or any(
-            skip in cls_name for skip in ["glove", "vest", "boot", "goggle", "none"]
-        ):
-            continue
+    if submitted:
+        user_key = username.strip().lower()
+        pwd_hash = hashlib.sha256(password.encode("utf-8")).hexdigest()
+        if user_key in ACCOUNTS and ACCOUNTS[user_key]["password_hash"] == pwd_hash:
+            st.session_state["auth_user"] = {
+                "username": user_key,
+                "full_name": ACCOUNTS[user_key]["full_name"],
+                "role": ACCOUNTS[user_key]["role"],
+            }
+            log_session_action(f"Đăng nhập tài khoản {user_key}")
+            st.rerun()
+        else:
+            st.error("Sai tên đăng nhập hoặc mật khẩu.")
 
-        w = x2 - x1
-        h = y2 - y1
-
-        if cls_id == 0 or ("helmet" in cls_name and "no" not in cls_name):
-            raw_helmets.append({"box": (x1, y1, x2, y2), "conf": conf})
-        elif cls_id == 7 or "no_helmet" in cls_name:
-            # Bộ lọc hình học khử box nhiễu cằm/cổ ở khoảng cách xa
-            if (h / max(1, w) < 0.60) and (w < 110):
-                continue
-            raw_no_helmets.append({"box": (x1, y1, x2, y2), "conf": conf})
-
-    # Khử trùng lặp nếu khung vi phạm nằm ngay dưới khung mũ hợp lệ
-    final_violations = []
-    for nh in raw_no_helmets:
-        nx1, ny1, nx2, ny2 = nh["box"]
-        is_false_alarm = False
-
-        for h in raw_helmets:
-            hx1, hy1, hx2, hy2 = h["box"]
-            center_nh_x = (nx1 + nx2) / 2
-            center_h_x = (hx1 + hx2) / 2
-            h_w = hx2 - hx1
-
-            if (
-                abs(center_nh_x - center_h_x) < h_w * 0.75
-                and hy1 <= ny1
-                and ny1 - hy2 < 50
-            ):
-                is_false_alarm = True
-                break
-
-        if not is_false_alarm:
-            final_violations.append(nh)
-
-    # Vẽ khung xanh (Hợp lệ)
-    for h in raw_helmets:
-        x1, y1, x2, y2 = h["box"]
-        conf = h["conf"]
-        color = (16, 185, 129)
-        label = f"HOP LE (CO MU): {conf:.2f}"
-
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-        (tw, _), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
-        cv2.rectangle(annotated, (x1, max(0, y1 - 22)), (x1 + tw + 6, y1), color, -1)
-        cv2.putText(
-            annotated,
-            label,
-            (x1 + 3, max(14, y1 - 6)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
-            (255, 255, 255),
-            1,
-            cv2.LINE_AA,
-        )
-
-    # Vẽ khung đỏ (Vi phạm) + Trích xuất vùng xe & Lưu SQLite
-    detected_plates = []
-    for nh in final_violations:
-        x1, y1, x2, y2 = nh["box"]
-        conf = nh["conf"]
-        color = (0, 0, 255)
-        plate_str = estimate_danang_plate()
-        detected_plates.append(plate_str)
-        label = f"VI PHAM [{plate_str}]: {conf:.2f}"
-
-        timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        record_id = f"VP_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')[:19]}"
-
-        # Mở rộng vùng cắt xuống thân xe để lấy bằng chứng cả người & xe
-        crop_y1 = max(0, y1 - 15)
-        crop_y2 = min(img_h, y2 + int((y2 - y1) * 2.2))
-        crop_x1 = max(0, x1 - 35)
-        crop_x2 = min(img_w, x2 + 35)
-        crop = frame_bgr[crop_y1:crop_y2, crop_x1:crop_x2]
-
-        crop_path = os.path.join(EVIDENCE_DIR, f"{record_id}.jpg")
-        if auto_save_flag and crop.size > 0:
-            cv2.imwrite(crop_path, crop)
-            save_violation_db(
-                record_id=record_id,
-                timestamp=timestamp,
-                camera_loc=camera_name,
-                plate_number=plate_str,
-                behavior="Không đội mũ bảo hiểm",
-                confidence=conf,
-                fine_info="400.000 - 600.000 VNĐ (NĐ 123/2021)",
-                image_path=crop_path,
-            )
-
-        cv2.rectangle(annotated, (x1, y1), (x2, y2), color, 2)
-        (tw, _), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
-        cv2.rectangle(annotated, (x1, max(0, y1 - 22)), (x1 + tw + 6, y1), color, -1)
-        cv2.putText(
-            annotated,
-            label,
-            (x1 + 3, max(14, y1 - 6)),
-            cv2.FONT_HERSHEY_SIMPLEX,
-            0.48,
-            (255, 255, 255),
-            1,
-            cv2.LINE_AA,
-        )
-
-    return annotated, len(raw_helmets), len(final_violations), detected_plates
-
-
-# ==============================================================================
-# 4. THANH ĐIỀU HƯỚNG SIDEBAR (6 PHÂN HỆ CHỨC NĂNG)
-# ==============================================================================
-with st.sidebar:
-    st.markdown("## 🚔 DAU ULTRA-ITS")
-    st.caption("Trung tâm Giám sát Giao thông Thông minh")
-    st.markdown("---")
-
-    page = st.radio(
-        "🧭 PHÂN HỆ ĐIỀU HÀNH:",
-        [
-            "🎯 Giám Sát Ảnh Tĩnh & ANPR",
-            "🎥 Giám Sát Video & Vạch Đếm",
-            "🗺️ Bản Đồ GIS Camera Đà Nẵng",
-            "📊 Trung Tâm Thống Kê & Biểu Đồ",
-            "🗂️ Kho Hồ Sơ SQL & Biên Bản PDF",
-            "🎓 Thông Tin Đồ Án & Kiến Trúc",
-        ],
-        index=0,
-    )
-
-    st.markdown("---")
-    st.markdown("### 📍 Trạm Camera Giám Sát")
-    cam_names = [f"{c['cam_id']} | {c['name']}" for c in DANANG_CAMERAS]
-    selected_cam_label = st.selectbox("Chọn điểm giám sát:", cam_names, index=0)
-
-    st.markdown("### ⚙️ Cấu Hình AI (YOLOv8)")
-    model_path = st.text_input("Đường dẫn trọng số:", value="best.pt")
-
-    conf_threshold = st.slider(
-        "Ngưỡng tin cậy (Confidence):",
-        min_value=0.10,
-        max_value=1.00,
-        value=0.20,
-        step=0.05,
-    )
-    iou_threshold = st.slider(
-        "Ngưỡng gộp khung (IoU NMS):",
-        min_value=0.10,
-        max_value=1.00,
-        value=0.45,
-        step=0.05,
-    )
-
-    st.markdown("### 🛡️ Tiện Ích Tác Nghiệp")
-    enable_sound = st.toggle("Âm thanh cảnh báo vi phạm", value=True)
-    auto_save = st.toggle("Tự động lưu SQL & Ảnh bằng chứng", value=True)
-
-    st.markdown("<br>", unsafe_allow_html=True)
-    if st.button("🔄 Làm mới bộ đếm phiên", use_container_width=True):
-        st.session_state.valid_count = 0
-        st.session_state.violation_count = 0
-        st.session_state.last_processed_image = None
-        st.session_state.last_summary = None
+    if st.button("Truy cập nhanh chế độ xem demo", use_container_width=True):
+        st.session_state["auth_user"] = {
+            "username": "guest",
+            "full_name": "Khách tham quan / Chấm đồ án",
+            "role": "Xem hệ thống",
+        }
+        log_session_action("Truy cập chế độ xem demo")
         st.rerun()
 
-
-# ==============================================================================
-# 5. TẢI MÔ HÌNH & HEADER CHUNG
-# ==============================================================================
-@st.cache_resource
-def load_yolo_model(path):
-    if os.path.exists(path):
-        return YOLO(path)
-    return None
+    st.markdown("</div>", unsafe_allow_html=True)
 
 
-model = load_yolo_model(model_path)
+def render_detection_page(model, cfg):
+    st.subheader("Nhận diện ảnh tĩnh, Webcam & Nội suy biển số (ANPR)")
+    cls_list = get_model_classes_summary(model)
+    if cls_list:
+        st.caption(f"Nhãn trọng số hiện tại: {', '.join(cls_list)}")
 
-st.markdown(
-    """
-    <div class="hero-banner">
-        <div>
-            <h1 style="margin: 0; font-size: 22px; font-weight: 800; color: #ffffff; letter-spacing: 0.4px;">
-                🚔 HỆ THỐNG GIÁM SÁT & PHÁT HIỆN VI PHẠM GIAO THÔNG THÔNG MINH
-            </h1>
-            <p style="margin: 6px 0 0 0; font-size: 13px; color: #e0f2fe;">
-                Khoa Công nghệ Thông tin – Đại học Kiến trúc Đà Nẵng (DAU) | Nhóm SV: <b>Đào Xuân Thành – Nguyễn Văn Vương</b> | GVHD: <b>TS. Đỗ Phúc Hảo</b>
-            </p>
-        </div>
-        <div class="status-pill">● SYSTEM ONLINE</div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+    mode = st.radio("Nguồn dữ liệu", ["Tải ảnh lên", "Chụp từ Webcam", "Ảnh mẫu trong dự án"], horizontal=True)
 
-if model is None:
-    st.error(
-        f"❌ Không tìm thấy tệp trọng số tại `{model_path}`. Vui lòng kiểm tra lại thư mục `models/`."
-    )
-    st.stop()
-
-# Hàng thẻ KPI tổng quan
-db_df = fetch_all_violations_db()
-total_db_violations = len(db_df)
-total_session_scanned = st.session_state.valid_count + st.session_state.violation_count
-compliance_rate = (
-    (st.session_state.valid_count / total_session_scanned * 100)
-    if total_session_scanned > 0
-    else 100.0
-)
-
-k1, k2, k3, k4 = st.columns(4)
-with k1:
-    st.markdown(
-        f'<div class="kpi-box"><div class="kpi-label">Quét Trong Phiên</div><div class="kpi-value">{total_session_scanned}</div></div>',
-        unsafe_allow_html=True,
-    )
-with k2:
-    st.markdown(
-        f'<div class="kpi-box" style="border-top-color: #10b981;"><div class="kpi-label">Chấp Hành (Có Mũ)</div><div class="kpi-value" style="color: #10b981;">{st.session_state.valid_count}</div></div>',
-        unsafe_allow_html=True,
-    )
-with k3:
-    st.markdown(
-        f'<div class="kpi-box" style="border-top-color: #ef4444;"><div class="kpi-label">Vi Phạm (Phiên / SQL)</div><div class="kpi-value" style="color: #ef4444;">{st.session_state.violation_count} <span style="font-size:15px; color:#94a3b8;">/ {total_db_violations}</span></div></div>',
-        unsafe_allow_html=True,
-    )
-with k4:
-    st.markdown(
-        f'<div class="kpi-box" style="border-top-color: #f59e0b;"><div class="kpi-label">Tỷ Lệ Tuân Thủ</div><div class="kpi-value" style="color: #f59e0b;">{compliance_rate:.1f}%</div></div>',
-        unsafe_allow_html=True,
-    )
-
-st.markdown("<br>", unsafe_allow_html=True)
-
-# ==============================================================================
-# PHÂN HỆ 1: GIÁM SÁT ẢNH TĨNH & ANPR
-# ==============================================================================
-if page == "🎯 Giám Sát Ảnh Tĩnh & ANPR":
-    col_in, col_out = st.columns([1, 1.35], gap="large")
-
-    with col_in:
-        st.markdown("### 📥 Nguồn Dữ Liệu Hiện Trường")
-        source_mode = st.radio(
-            "Chọn phương thức nhập ảnh:",
-            ["📁 Tải ảnh từ thiết bị", "📷 Chụp trực tiếp qua Webcam"],
-            horizontal=True,
-        )
-
-        uploaded_file = None
-        if source_mode == "📁 Tải ảnh từ thiết bị":
-            uploaded_file = st.file_uploader(
-                "Hỗ trợ định dạng JPG, JPEG, PNG:",
-                type=["jpg", "jpeg", "png"],
-            )
-        else:
-            uploaded_file = st.camera_input("Chụp ảnh giám sát trực tiếp:")
-
-        if uploaded_file is not None:
-            pil_image = Image.open(uploaded_file)
-            st.image(pil_image, caption="Ảnh gốc đầu vào", use_container_width=True)
-            run_btn = st.button(
-                "🚀 CHẠY PHÂN TÍCH AI & TRÍCH XUẤT BIỂN SỐ",
-                type="primary",
-                use_container_width=True,
-            )
-        else:
-            run_btn = False
-            st.info(
-                "💡 Tải lên hình ảnh giao thông hoặc bật camera để bắt đầu kiểm tra vi phạm."
-            )
-
-    with col_out:
-        st.markdown("### 🔍 Kết Quả Phân Tích & Nhận Diện")
-
-        if uploaded_file is not None and run_btn:
-            with st.spinner("Đang suy luận mô hình YOLOv8, lọc nhiễu hình học & định danh ANPR..."):
-                cv_image = cv2.cvtColor(np.array(pil_image), cv2.COLOR_RGB2BGR)
-                annotated_bgr, n_valid, n_viol, plates = analyze_traffic_frame(
-                    frame_bgr=cv_image,
-                    yolo_model=model,
-                    conf_thres=conf_threshold,
-                    iou_thres=iou_threshold,
-                    camera_name=selected_cam_label,
-                    auto_save_flag=auto_save,
-                )
-
-                st.session_state.valid_count += n_valid
-                st.session_state.violation_count += n_viol
-                st.session_state.last_processed_image = cv2.cvtColor(
-                    annotated_bgr, cv2.COLOR_BGR2RGB
-                )
-                st.session_state.last_summary = (n_valid, n_viol, plates)
-                st.rerun()
-
-        if st.session_state.last_processed_image is not None:
-            st.image(
-                st.session_state.last_processed_image,
-                caption="Kết quả phân tích trí tuệ nhân tạo (AI Inference + ANPR)",
-                use_container_width=True,
-            )
-            c_val, c_viol, c_plates = st.session_state.last_summary
-            if c_viol > 0:
-                if enable_sound:
-                    st.audio(
-                        "https://actions.google.com/sounds/v1/alarms/alarm_clock.ogg",
-                        format="audio/ogg",
-                        autoplay=True,
-                    )
-                st.error(
-                    f"🚨 CẢNH BÁO: Phát hiện **{c_viol}** trường hợp vi phạm! Biển số ghi nhận: **{', '.join(c_plates)}**. Hồ sơ đã lưu vào cơ sở dữ liệu SQL."
-                )
-            elif c_val > 0:
-                st.success(
-                    f"✅ AN TOÀN: Toàn bộ **{c_val}** người điều khiển phương tiện đều đội mũ bảo hiểm đúng quy định."
-                )
-        else:
-            st.markdown(
-                """
-                <div style="border: 2px dashed rgba(148, 163, 184, 0.25); border-radius: 14px; padding: 65px 20px; text-align: center; color: #64748b;">
-                    <h4>Khung Hiển Thị Kết Quả Suy Luận AI</h4>
-                    <p>Chọn ảnh hiện trường và nhấn nút <b>Chạy Phân Tích AI</b> để hệ thống khoanh vùng và lập biên bản tự động.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-# ==============================================================================
-# PHÂN HỆ 2: GIÁM SÁT VIDEO & VẠCH ĐẾM QUANG HỌC (TRIPWIRE)
-# ==============================================================================
-elif page == "🎥 Giám Sát Video & Vạch Đếm":
-    st.markdown("### 🎥 Phân Tích Luồng Video Giao Thông & Vạch Đếm Tripwire")
-
-    col_v1, col_v2 = st.columns([1, 1.5], gap="large")
-    with col_v1:
-        video_file = st.file_uploader(
-            "Tải lên video giám sát giao thông (.MP4, .AVI, .MOV):",
-            type=["mp4", "avi", "mov"],
-        )
-        tripwire_pct = st.slider(
-            "Vị trí vạch kiểm soát quang học (% chiều cao khung hình):",
-            min_value=20,
-            max_value=85,
-            value=60,
-        )
-        frame_skip = st.slider(
-            "Bước nhảy khung hình (Tối ưu tốc độ FPS):",
-            min_value=1,
-            max_value=10,
-            value=3,
-        )
-        max_frames = st.number_input(
-            "Số khung hình tối đa xử lý trong bản demo:",
-            min_value=30,
-            max_value=1000,
-            value=150,
-            step=30,
-        )
-        start_video_btn = st.button(
-            "▶️ BẮT ĐẦU QUÉT LUỒNG VIDEO", type="primary", use_container_width=True
-        )
-
-    with col_v2:
-        st.markdown("#### Màn Hình Giám Sát Luồng Trực Tiếp (Live Stream HUD)")
-        video_placeholder = st.empty()
-        progress_bar = st.progress(0)
-        status_text = st.empty()
-
-        if video_file is not None and start_video_btn:
-            tfile = tempfile.NamedTemporaryFile(delete=False)
-            tfile.write(video_file.read())
-            cap = cv2.VideoCapture(tfile.name)
-
-            total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-            limit_frames = min(total_frames, int(max_frames)) if total_frames > 0 else int(max_frames)
-
-            frame_idx = 0
-            vid_valid = 0
-            vid_viol = 0
-
-            while cap.isOpened() and frame_idx < limit_frames:
-                ret, frame = cap.read()
-                if not ret:
-                    break
-
-                frame_idx += 1
-                if frame_idx % frame_skip != 0:
-                    continue
-
-                h_f = frame.shape[0]
-                line_y = int(h_f * (tripwire_pct / 100.0))
-
-                # Chỉ lưu SQL định kỳ mỗi 15 frame để tránh trùng lặp hàng loạt cùng 1 người
-                should_save = auto_save and (frame_idx % 15 == 0)
-
-                out_frame, v_ok, v_bad, _ = analyze_traffic_frame(
-                    frame_bgr=frame,
-                    yolo_model=model,
-                    conf_thres=conf_threshold,
-                    iou_thres=iou_threshold,
-                    camera_name=selected_cam_label,
-                    auto_save_flag=should_save,
-                    tripwire_y=line_y,
-                )
-
-                vid_valid += v_ok
-                vid_viol += v_bad
-
-                video_placeholder.image(
-                    cv2.cvtColor(out_frame, cv2.COLOR_BGR2RGB),
-                    use_container_width=True,
-                )
-                progress_bar.progress(min(1.0, frame_idx / max(1, limit_frames)))
-                status_text.info(
-                    f"⏱ Đang xử lý Frame {frame_idx}/{limit_frames} | Hợp lệ: {vid_valid} | Vi phạm phát hiện: {vid_viol}"
-                )
-
-            cap.release()
-            st.session_state.valid_count += vid_valid
-            st.session_state.violation_count += vid_viol
-            st.success(
-                f"✅ Hoàn tất quét luồng video! Tổng phát hiện: {vid_valid} lượt chấp hành, {vid_viol} lượt vi phạm."
-            )
-        elif video_file is None:
-            video_placeholder.markdown(
-                """
-                <div style="border: 2px dashed rgba(148, 163, 184, 0.25); border-radius: 14px; padding: 70px 20px; text-align: center; color: #64748b;">
-                    <h4>Khung Trình Chiếu Video Giám Sát</h4>
-                    <p>Tải tệp video giao thông bên trái và bấm <b>Bắt Đầu Quét Luồng Video</b> để chạy thử nghiệm.</p>
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-
-# ==============================================================================
-# PHÂN HỆ 3: BẢN ĐỒ SỐ GIS CAMERA ĐÀ NẴNG
-# ==============================================================================
-elif page == "🗺️ Bản Đồ GIS Camera Đà Nẵng":
-    st.markdown("### 🗺️ Mạng Lưới Camera Giám Sát Giao Thông TP. Đà Nẵng (GIS)")
-
-    df_cams = pd.DataFrame(DANANG_CAMERAS)
-
-    # Thống kê số lỗi theo từng trạm từ SQLite
-    if total_db_violations > 0:
-        counts_by_cam = db_df["Trạm Giám Sát"].value_counts().to_dict()
-        df_cams["Số Vi Phạm Ghi Nhận"] = df_cams.apply(
-            lambda r: counts_by_cam.get(f"{r['cam_id']} | {r['name']}", 0), axis=1
-        )
+    frame_bgr = None
+    if mode == "Tải ảnh lên":
+        uploaded = st.file_uploader("Chọn ảnh hiện trường (.jpg, .png, .jpeg)", type=["jpg", "png", "jpeg"])
+        if uploaded is not None:
+            pil_img = Image.open(uploaded).convert("RGB")
+            frame_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
+    elif mode == "Chụp từ Webcam":
+        cam_shot = st.camera_input("Chụp khung hình từ Webcam")
+        if cam_shot is not None:
+            pil_img = Image.open(cam_shot).convert("RGB")
+            frame_bgr = cv2.cvtColor(np.array(pil_img), cv2.COLOR_RGB2BGR)
     else:
-        df_cams["Số Vi Phạm Ghi Nhận"] = 0
+        sample_files = [
+            f for f in ["cam_dau.jpg", "image(1).jpg", "images.png", "images(2).png"]
+            if os.path.exists(f)
+        ]
+        if sample_files:
+            chosen = st.selectbox("Chọn ảnh mẫu", sample_files)
+            frame_bgr = cv2.imread(chosen)
+        else:
+            st.info("Chưa có ảnh mẫu trong thư mục dự án.")
 
-    col_map, col_list = st.columns([1.4, 1], gap="large")
-    with col_map:
-        st.map(df_cams[["lat", "lon"]], zoom=12, use_container_width=True)
+    if frame_bgr is not None:
+        annotated_bgr, violations, total_det = analyze_image_frame(model, frame_bgr, cfg)
+        log_session_action(f"Phân tích ảnh ({mode}): {total_det} đối tượng, {len(violations)} vi phạm")
 
-    with col_list:
-        st.markdown("#### 📡 Trạng Thái Các Nút Giao Trọng Điểm")
-        st.dataframe(
-            df_cams[["cam_id", "name", "status", "fps", "Số Vi Phạm Ghi Nhận"]].rename(
-                columns={
-                    "cam_id": "Mã Trạm",
-                    "name": "Vị Trí Lắp Đặt",
-                    "status": "Trạng Thái",
-                    "fps": "FPS",
-                }
-            ),
-            use_container_width=True,
-            hide_index=True,
-        )
+        m1, m2, m3 = st.columns(3)
+        m1.metric("Đối tượng hợp lệ", total_det)
+        m2.metric("Vi phạm phát hiện", len(violations))
+        m3.metric("Chế độ hiển thị", cfg["overlay_mode"])
 
-# ==============================================================================
-# PHÂN HỆ 4: TRUNG TÂM THỐNG KÊ & BIỂU ĐỒ
-# ==============================================================================
-elif page == "📊 Trung Tâm Thống Kê & Biểu Đồ":
-    st.markdown("### 📊 Phân Tích Dữ Liệu Vi Phạm & Hiệu Năng Mô Hình")
-
-    if total_session_scanned == 0 and total_db_violations == 0:
-        st.warning("⚠️ Chưa có dữ liệu thống kê. Hãy chạy nhận diện ở phân hệ Ảnh hoặc Video trước.")
-    else:
-        c1, c2 = st.columns(2, gap="large")
+        c1, c2 = st.columns(2, gap="medium")
         with c1:
-            st.markdown("#### Tỷ Lệ Chấp Hành Trong Phiên Làm Việc")
-            df_session = pd.DataFrame(
-                {
-                    "Phân Loại": ["Chấp Hành (Có Mũ)", "Vi Phạm (Không Mũ)"],
-                    "Số Lượng": [st.session_state.valid_count, st.session_state.violation_count],
-                }
-            ).set_index("Phân Loại")
-            st.bar_chart(df_session, color="#38bdf8")
-
+            st.image(bgr_to_rgb(frame_bgr), caption="Ảnh gốc đầu vào", use_container_width=True)
         with c2:
-            st.markdown("#### Phân Bố Vi Phạm Theo Trạm Camera (SQLite)")
-            if total_db_violations > 0:
-                cam_dist = db_df["Trạm Giám Sát"].value_counts().reset_index()
-                cam_dist.columns = ["Trạm Giám Sát", "Số Vi Phạm"]
-                st.bar_chart(cam_dist.set_index("Trạm Giám Sát"), color="#ef4444")
-            else:
-                st.info("Chưa có dữ liệu vi phạm trong cơ sở dữ liệu.")
+            st.image(bgr_to_rgb(annotated_bgr), caption="Kết quả nhận diện & lọc nhiễu hình học", use_container_width=True)
 
-# ==============================================================================
-# PHÂN HỆ 5: KHO HỒ SƠ SQL & XUẤT BIÊN BẢN PDF
-# ==============================================================================
-elif page == "🗂️ Kho Hồ Sơ SQL & Biên Bản PDF":
-    st.markdown("### 📑 Quản Lý Hồ Sơ Phạt Nguội & Xuất Văn Bản Hành Chính")
+        if violations:
+            st.markdown("#### Danh sách cảnh báo vi phạm")
+            for idx, v in enumerate(violations, start=1):
+                crop_bgr = extract_evidence_crop(frame_bgr, v["bbox"], expand_factor=cfg["expand_factor"])
+                saved_id = None
+                if cfg["auto_save"]:
+                    saved_id, _ = save_violation_record(
+                        camera_loc=cfg["camera_loc"],
+                        plate_number=v["plate"],
+                        behavior=v["label"],
+                        confidence=v["conf"],
+                        fine_info=FINE_POLICY,
+                        crop_bgr=crop_bgr,
+                    )
 
-    if total_db_violations == 0:
-        st.info("📭 Kho dữ liệu SQLite hiện đang trống. Các vi phạm được phát hiện sẽ tự động lưu tại đây.")
+                card_left, card_right = st.columns([3.2, 1.0], gap="small")
+                with card_left:
+                    st.markdown(
+                        f"""
+                        <div class="alert-card">
+                            <div class="alert-head">
+                                <span class="alert-badge">#{idx} • {v['label']}</span>
+                                <span class="alert-plate">🚗 {v['plate']}</span>
+                            </div>
+                            <div><strong>Độ tin cậy:</strong> {v['conf']*100:.1f}% • <strong>Trạm:</strong> {cfg['camera_loc']}</div>
+                            <div style="font-size:12px;color:#94a3b8;margin-top:4px;">{FINE_POLICY}{f' • Mã lưu: {saved_id}' if saved_id else ''}</div>
+                        </div>
+                        """,
+                        unsafe_allow_html=True,
+                    )
+                with card_right:
+                    st.image(bgr_to_rgb(crop_bgr), caption="Crop bằng chứng", use_container_width=True)
+        else:
+            st.info("Không có đối tượng thuộc nhóm vi phạm (No_Helmet / Fashion_Cap) nào được phát hiện ở ngưỡng hiện tại.")
+
+
+def render_video_page(model, cfg):
+    st.subheader("Theo dõi đa đối tượng ByteTrack & Vạch kiểm soát Tripwire")
+    source_type = st.radio("Nguồn video", ["Tải tệp video lên", "Dùng video mẫu traffic_demo.mp4"], horizontal=True)
+
+    video_path = None
+    temp_created = False
+
+    if source_type == "Tải tệp video lên":
+        uploaded_vid = st.file_uploader("Tải video (.mp4, .avi, .mov)", type=["mp4", "avi", "mov"])
+        if uploaded_vid is not None:
+            tmp = tempfile.NamedTemporaryFile(delete=False, suffix=".mp4")
+            tmp.write(uploaded_vid.read())
+            tmp.close()
+            video_path = tmp.name
+            temp_created = True
     else:
-        b1, b2, b3 = st.columns([1.2, 1.2, 1])
+        if os.path.exists("traffic_demo.mp4"):
+            video_path = "traffic_demo.mp4"
+        else:
+            st.warning("Không tìm thấy tệp `traffic_demo.mp4` trong thư mục dự án.")
 
-        with b1:
-            csv_bytes = db_df.drop(columns=["Ảnh Bằng Chứng"]).to_csv(index=False).encode("utf-8-sig")
+    c1, c2 = st.columns(2)
+    with c1:
+        tripwire_pct = st.slider("Vị trí vạch Tripwire (% chiều cao)", 20, 85, 60)
+    with c2:
+        frame_stride = st.slider("Bước nhảy khung hình (Stride)", 1, 5, 2)
+
+    if video_path is not None and st.button("Bắt đầu chạy ByteTrack & Tripwire", type="primary"):
+        log_session_action(f"Chạy video ByteTrack & Tripwire tại vạch {tripwire_pct}%")
+        cap = cv2.VideoCapture(video_path)
+        frame_slot = st.empty()
+        info_slot = st.empty()
+        seen_ids = set()
+        tripwire_count = 0
+        frame_idx = 0
+
+        while cap.isOpened():
+            ret, frame = cap.read()
+            if not ret:
+                break
+            frame_idx += 1
+            if frame_idx % frame_stride != 0:
+                continue
+
+            h_f, w_f = frame.shape[:2]
+            line_y = int(h_f * (tripwire_pct / 100.0))
+            annotated, violations = track_video_frame(model, frame, cfg)
+            cv2.line(annotated, (0, line_y), (w_f, line_y), (0, 215, 255), 2)
+
+            for v in violations:
+                _, _, _, y2 = v["bbox"]
+                tid = v["track_id"]
+                if y2 >= line_y and tid not in seen_ids:
+                    seen_ids.add(tid)
+                    tripwire_count += 1
+                    if cfg["auto_save"]:
+                        crop_bgr = extract_evidence_crop(frame, v["bbox"], expand_factor=cfg["expand_factor"])
+                        save_violation_record(
+                            camera_loc=cfg["camera_loc"],
+                            plate_number=v["plate"],
+                            behavior=v["label"],
+                            confidence=v["conf"],
+                            fine_info=FINE_POLICY,
+                            crop_bgr=crop_bgr,
+                        )
+
+            frame_slot.image(bgr_to_rgb(annotated), use_container_width=True)
+            info_slot.info(f"Khung hình #{frame_idx} | Tổng lượt vi phạm cắt vạch Tripwire: **{tripwire_count}**")
+
+        cap.release()
+        if temp_created and os.path.exists(video_path):
+            os.remove(video_path)
+        st.success(f"Hoàn tất xử lý video. Ghi nhận {tripwire_count} trường hợp vi phạm qua vạch.")
+
+
+def render_gis_stats_page(df):
+    st.subheader("Bản đồ số GIS Đà Nẵng & Thống kê tổng hợp")
+
+    conf_series = pd.to_numeric(df["confidence"], errors="coerce").dropna() if (not df.empty and "confidence" in df.columns) else pd.Series(dtype=float)
+    mean_conf = float(conf_series.mean()) * 100.0 if not conf_series.empty else 0.0
+    violation_types = int(df["behavior"].nunique()) if (not df.empty and "behavior" in df.columns) else 0
+
+    k1, k2, k3, k4 = st.columns(4)
+    k1.metric("Tổng hồ sơ vi phạm", len(df))
+    k2.metric("Độ tin cậy trung bình", f"{mean_conf:.1f}%")
+    k3.metric("Nhóm hành vi", violation_types)
+    k4.metric("Trạm camera GIS", len(DA_NANG_CAMERAS))
+
+    map_df = pd.DataFrame(DA_NANG_CAMERAS)
+    col_map, col_list = st.columns([1.3, 1], gap="medium")
+    with col_map:
+        st.map(map_df[["lat", "lon"]], zoom=12)
+    with col_list:
+        st.dataframe(map_df[["Ma tram", "Vi tri"]], use_container_width=True, hide_index=True)
+
+    if not df.empty:
+        g1, g2 = st.columns(2, gap="medium")
+        with g1:
+            if "camera_loc" in df.columns:
+                st.markdown("#### Vi phạm theo trạm camera")
+                by_cam = df["camera_loc"].value_counts().reset_index()
+                by_cam.columns = ["Trạm camera", "Số lượt"]
+                chart_cam = (
+                    alt.Chart(by_cam)
+                    .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6, color="#38bdf8")
+                    .encode(
+                        x=alt.X("Trạm camera:N", sort="-y", title="Trạm camera", axis=alt.Axis(labelColor="#cbd5e1", titleColor="#e2e8f0")),
+                        y=alt.Y("Số lượt:Q", title="Số lượt vi phạm", axis=alt.Axis(labelColor="#cbd5e1", titleColor="#e2e8f0")),
+                        tooltip=["Trạm camera", "Số lượt"],
+                    )
+                    .configure_view(strokeOpacity=0)
+                    .properties(height=280)
+                )
+                st.altair_chart(chart_cam, use_container_width=True)
+        with g2:
+            if "behavior" in df.columns:
+                st.markdown("#### Vi phạm theo loại hành vi")
+                by_beh = df["behavior"].value_counts().reset_index()
+                by_beh.columns = ["Hành vi", "Số lượt"]
+                chart_beh = (
+                    alt.Chart(by_beh)
+                    .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6, color="#f87171")
+                    .encode(
+                        x=alt.X("Hành vi:N", sort="-y", title="Nhóm hành vi", axis=alt.Axis(labelColor="#cbd5e1", titleColor="#e2e8f0")),
+                        y=alt.Y("Số lượt:Q", title="Số lượt vi phạm", axis=alt.Axis(labelColor="#cbd5e1", titleColor="#e2e8f0")),
+                        tooltip=["Hành vi", "Số lượt"],
+                    )
+                    .configure_view(strokeOpacity=0)
+                    .properties(height=280)
+                )
+                st.altair_chart(chart_beh, use_container_width=True)
+
+
+def render_records_pdf_page(df):
+    st.subheader("Quản lý hồ sơ SQLite3, Thư viện bằng chứng & Biên bản PDF")
+
+    if df.empty:
+        st.info("Chưa có hồ sơ vi phạm nào trong cơ sở dữ liệu.")
+        return
+
+    f1, f2 = st.columns([1.2, 1.8])
+    with f1:
+        filter_behavior = st.multiselect(
+            "Lọc theo loại hành vi",
+            options=sorted(df["behavior"].dropna().unique().tolist()) if "behavior" in df.columns else [],
+        )
+    with f2:
+        keyword = st.text_input("Tìm kiếm biển số hoặc mã hồ sơ", placeholder="Ví dụ: 43-C1 hoặc DAU-").strip().lower()
+
+    filtered_df = df.copy()
+    if filter_behavior and "behavior" in filtered_df.columns:
+        filtered_df = filtered_df[filtered_df["behavior"].isin(filter_behavior)]
+    if keyword:
+        plate_s = filtered_df["plate_number"].astype(str).str.lower() if "plate_number" in filtered_df.columns else pd.Series("", index=filtered_df.index)
+        rec_s = filtered_df["record_id"].astype(str).str.lower() if "record_id" in filtered_df.columns else pd.Series("", index=filtered_df.index)
+        filtered_df = filtered_df[plate_s.str.contains(keyword, na=False) | rec_s.str.contains(keyword, na=False)]
+
+    st.dataframe(filtered_df, use_container_width=True, hide_index=True)
+
+    d1, d2 = st.columns(2)
+    with d1:
+        st.download_button(
+            label="Xuất danh sách vi phạm (.CSV)",
+            data=filtered_df.to_csv(index=False).encode("utf-8-sig"),
+            file_name="dau_its_violations.csv",
+            mime="text/csv",
+            use_container_width=True,
+            on_click=log_session_action,
+            args=("Xuất báo cáo CSV",),
+        )
+    with d2:
+        st.download_button(
+            label="Tải gói ảnh bằng chứng (.ZIP)",
+            data=build_evidence_zip(),
+            file_name="dau_its_evidence.zip",
+            mime="application/zip",
+            use_container_width=True,
+            on_click=log_session_action,
+            args=("Tải gói ảnh bằng chứng ZIP",),
+        )
+
+    st.divider()
+    st.markdown("#### Thư viện ảnh bằng chứng gần nhất")
+    valid_imgs = [
+        (r.get("record_id", ""), r.get("plate_number", ""), r.get("image_path", ""))
+        for _, r in filtered_df.head(6).iterrows()
+        if isinstance(r.get("image_path", ""), str) and os.path.exists(r.get("image_path", ""))
+    ]
+    if valid_imgs:
+        g_cols = st.columns(min(3, len(valid_imgs)), gap="medium")
+        for idx, (rec_id, plate, img_p) in enumerate(valid_imgs):
+            with g_cols[idx % len(g_cols)]:
+                st.image(img_p, caption=f"{rec_id} • {plate}", use_container_width=True)
+
+    st.divider()
+    if "record_id" in filtered_df.columns and not filtered_df["record_id"].empty:
+        selected_id = st.selectbox("Chọn mã hồ sơ để xem & xuất biên bản PDF", filtered_df["record_id"].tolist())
+        selected_row = filtered_df[filtered_df["record_id"] == selected_id].iloc[0]
+
+        left, right = st.columns([1, 1.3], gap="medium")
+        with left:
+            img_p = selected_row.get("image_path", "")
+            if isinstance(img_p, str) and os.path.exists(img_p):
+                st.image(img_p, caption=f"Ảnh bằng chứng: {selected_id}", use_container_width=True)
+            else:
+                st.caption("Không tìm thấy ảnh bằng chứng.")
+        with right:
+            st.write(f"**Mã hồ sơ:** `{selected_row.get('record_id', '')}`")
+            st.write(f"**Thời gian:** {selected_row.get('timestamp', '')}")
+            st.write(f"**Trạm camera:** {selected_row.get('camera_loc', '')}")
+            st.write(f"**Biển số suy đoán:** `{selected_row.get('plate_number', '')}`")
+            st.write(f"**Hành vi:** {selected_row.get('behavior', '')}")
+            st.write(f"**Căn cứ xử phạt:** {selected_row.get('fine_info', '')}")
+
             st.download_button(
-                label="📥 Xuất Danh Sách Vi Phạm (.CSV)",
-                data=csv_bytes,
-                file_name=f"danh_sach_vi_pham_DAU_{datetime.now().strftime('%Y%m%d_%H%M')}.csv",
-                mime="text/csv",
-                use_container_width=True,
-            )
-
-        with b2:
-            zip_buf = io.BytesIO()
-            with zipfile.ZipFile(zip_buf, "w") as zf:
-                for img_path in db_df["Ảnh Bằng Chứng"]:
-                    if os.path.exists(img_path):
-                        zf.write(img_path, os.path.basename(img_path))
-            zip_buf.seek(0)
-            st.download_button(
-                label="📦 Tải Trọn Bộ Ảnh Bằng Chứng (.ZIP)",
-                data=zip_buf,
-                file_name=f"bang_chung_hien_truong_{datetime.now().strftime('%Y%m%d_%H%M')}.zip",
-                mime="application/zip",
-                use_container_width=True,
-            )
-
-        with b3:
-            with st.popover("🔐 Quản Trị SQL (Admin)", use_container_width=True):
-                st.markdown("**Xác thực xóa toàn bộ dữ liệu**")
-                pwd = st.text_input("Mã bảo mật (Mặc định: `dau2026`):", type="password")
-                if st.button("Xác nhận xóa sạch SQL", type="primary", use_container_width=True):
-                    if hashlib.sha256(pwd.encode()).hexdigest() == ADMIN_HASH:
-                        clear_all_violations_db()
-                        st.success("Đã làm sạch cơ sở dữ liệu!")
-                        st.rerun()
-                    else:
-                        st.error("Sai mã bảo mật quản trị!")
-
-        st.markdown("#### 📄 Xuất Biên Bản Xử Phạt Cá Nhân Định Dạng PDF")
-        col_pdf_sel, col_pdf_btn = st.columns([2, 1])
-        with col_pdf_sel:
-            selected_ticket = st.selectbox(
-                "Chọn mã biên bản cần xuất văn bản PDF:",
-                db_df["Mã Biên Bản"].tolist(),
-            )
-        with col_pdf_btn:
-            st.markdown("<br>", unsafe_allow_html=True)
-            target_row = db_df[db_df["Mã Biên Bản"] == selected_ticket].iloc[0]
-            pdf_bytes = generate_violation_pdf(target_row)
-            st.download_button(
-                label="🖨️ Tải Biên Bản Phạt Nguội (.PDF)",
-                data=pdf_bytes,
-                file_name=f"Bien_Ban_{selected_ticket}.pdf",
+                label="Xuất biên bản xử phạt (.PDF)",
+                data=generate_violation_pdf(selected_row),
+                file_name=f"{selected_id}.pdf",
                 mime="application/pdf",
                 type="primary",
-                use_container_width=True,
+                on_click=log_session_action,
+                args=(f"Xuất biên bản PDF cho {selected_id}",),
             )
+            if st.button("Xóa hồ sơ đang chọn"):
+                delete_single_record(selected_id)
+                st.success(f"Đã xóa hồ sơ {selected_id}")
+                st.rerun()
 
-        st.markdown("#### 📋 Bảng Nhật Ký Vi Phạm Chi Tiết (SQLite Database)")
-        st.dataframe(
-            db_df.drop(columns=["Ảnh Bằng Chứng"]),
-            use_container_width=True,
-            hide_index=True,
+    st.divider()
+    with st.expander("Xóa toàn bộ cơ sở dữ liệu (Yêu cầu mật khẩu SHA-256)"):
+        pwd = st.text_input("Nhập mật khẩu quản trị viên", type="password")
+        if st.button("Xóa toàn bộ dữ liệu"):
+            if verify_admin_password(pwd):
+                clear_all_violations()
+                st.success("Đã xóa toàn bộ dữ liệu vi phạm.")
+                st.rerun()
+            else:
+                st.error("Mật khẩu quản trị không đúng.")
+
+
+def render_about_page():
+    st.subheader("Thông tin đề tài, Kho lưu trữ GitHub & Nhật ký phiên")
+    st.markdown(
+        f"""
+        - **Hệ thống:** DAU ULTRA-ITS — Giám sát và phát hiện vi phạm giao thông thông minh
+        - **Học phần:** Trí tuệ nhân tạo (AIP202) — Khoa Công nghệ Thông tin, Trường Đại học Kiến trúc Đà Nẵng
+        - **Giảng viên hướng dẫn:** TS. Đỗ Phúc Hảo
+        - **Sinh viên thực hiện:** Đào Xuân Thành (`2351220210`) — Nguyễn Văn Vương (`2351220273`) — Lớp `23CT3`
+        - **Kho mã nguồn GitHub:** {GITHUB_URL}
+        """
+    )
+
+    st.markdown("#### Nhật ký thao tác trong phiên hiện tại")
+    logs = st.session_state.get("audit_logs", [])
+    if logs:
+        for item in logs:
+            st.write(f"- `{item}`")
+    else:
+        st.caption("Chưa có thao tác nào được ghi nhận trong phiên này.")
+
+
+def render_inference_sidebar(user_info):
+    if "cfg_conf" not in st.session_state:
+        st.session_state["cfg_conf"] = 0.40
+    if "cfg_iou" not in st.session_state:
+        st.session_state["cfg_iou"] = 0.50
+
+    with st.sidebar:
+        st.markdown(f"**{user_info['full_name']}**")
+        st.caption(f"Vai trò: {user_info['role']}")
+        if st.button("Đăng xuất", use_container_width=True):
+            del st.session_state["auth_user"]
+            st.rerun()
+
+        st.divider()
+        st.markdown("### Cấu hình suy luận")
+
+        p1, p2, p3 = st.columns(3)
+        if p1.button("Nhạy", use_container_width=True):
+            st.session_state["cfg_conf"] = 0.25
+            st.session_state["cfg_iou"] = 0.45
+        if p2.button("Chuẩn", use_container_width=True):
+            st.session_state["cfg_conf"] = 0.40
+            st.session_state["cfg_iou"] = 0.50
+        if p3.button("Chặt", use_container_width=True):
+            st.session_state["cfg_conf"] = 0.55
+            st.session_state["cfg_iou"] = 0.55
+
+        weights_path = st.text_input("Trọng số mô hình (.pt)", value=resolve_default_weights())
+        camera_options = [f"{c['Ma tram']} - {c['Vi tri']}" for c in DA_NANG_CAMERAS]
+        camera_loc = st.selectbox("Trạm camera giám sát", camera_options)
+
+        conf_thresh = st.slider("Ngưỡng tin cậy (Conf)", 0.10, 0.90, st.session_state["cfg_conf"], 0.05)
+        iou_thresh = st.slider("Ngưỡng gộp khung (IoU)", 0.20, 0.85, st.session_state["cfg_iou"], 0.05)
+        imgsz = st.select_slider("Độ phân giải suy luận (imgsz)", options=[480, 640, 960, 1280], value=640)
+        expand_factor = st.slider("Hệ số mở rộng vùng crop", 1.5, 3.0, 2.2, 0.1)
+
+        enhance_mode = st.selectbox(
+            "Tiền xử lý khung hình",
+            ["Bình thường", "Tăng tương phản CLAHE", "Làm nét ảnh"],
+        )
+        overlay_mode = st.selectbox(
+            "Chế độ hiển thị khung",
+            ["Đầy đủ (Khung + Nhãn + Biển số)", "Chỉ khung & nhãn", "Làm nổi bật vi phạm"],
         )
 
-        st.markdown("#### 🖼️ Thư Viện Ảnh Cận Cảnh Vi Phạm (Evidence Gallery)")
-        cols = st.columns(4)
-        for idx, row in db_df.head(12).iterrows():
-            with cols[idx % 4]:
-                if os.path.exists(row["Ảnh Bằng Chứng"]):
-                    st.image(
-                        Image.open(row["Ảnh Bằng Chứng"]),
-                        caption=f"{row['Mã Biên Bản']} | {row['Biển Số (ANPR)']}\n{row['Thời Gian']} ({row['Độ Tin Cậy']})",
-                        use_container_width=True,
-                    )
+        st.markdown("**Bộ lọc & Lưu trữ**")
+        geom_filter = st.checkbox("Lọc nhiễu hình học (cằm/cổ)", value=True)
+        enable_anpr = st.checkbox("Suy đoán biển số Đà Nẵng (ANPR)", value=True)
+        auto_save = st.checkbox("Tự động lưu vào SQLite3", value=True)
 
-# ==============================================================================
-# PHÂN HỆ 6: THÔNG TIN ĐỒ ÁN & KIẾN TRÚC
-# ==============================================================================
-elif page == "🎓 Thông Tin Đồ Án & Kiến Trúc":
-    st.markdown("### 🎓 Hồ Sơ Đồ Án Học Phần Trí Tuệ Nhân Tạo (AIP202)")
+        if st.button("Đặt lại mặc định (0.40 / 0.50)", use_container_width=True):
+            st.session_state["cfg_conf"] = 0.40
+            st.session_state["cfg_iou"] = 0.50
+            log_session_action("Đặt lại ngưỡng suy luận về mặc định 0.40 / 0.50")
+            st.rerun()
 
-    c_left, c_right = st.columns(2, gap="large")
-    with c_left:
-        st.markdown(
-            """
-            <div class="info-card">
-                <b>Tên đề tài:</b> Nghiên cứu, thiết kế hệ thống giám sát và phát hiện vi phạm giao thông thông minh ứng dụng thị giác máy tính và học sâu<br>
-                <b>Sinh viên thực hiện:</b><br>
-                &nbsp;&nbsp;• Đào Xuân Thành (MSV: 2351220210)<br>
-                &nbsp;&nbsp;• Nguyễn Văn Vương (MSV: 2351220273)<br>
-                <b>Lớp:</b> 23CT3 – Khoa Công nghệ Thông tin<br>
-                <b>Đơn vị đào tạo:</b> Trường Đại học Kiến trúc Đà Nẵng (DAU)<br>
-                <b>Giảng viên hướng dẫn:</b> TS. Đỗ Phúc Hảo<br>
-                <b>Kho mã nguồn GitHub:</b> <a href="https://github.com/daoxuanthanh/Helmet_Detection_Project" target="_blank" style="color:#38bdf8;">github.com/daoxuanthanh/Helmet_Detection_Project</a>
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+    return {
+        "weights_path": weights_path,
+        "camera_loc": camera_loc,
+        "conf_thresh": conf_thresh,
+        "iou_thresh": iou_thresh,
+        "imgsz": imgsz,
+        "expand_factor": expand_factor,
+        "enhance_mode": enhance_mode,
+        "overlay_mode": overlay_mode,
+        "geom_filter": geom_filter,
+        "enable_anpr": enable_anpr,
+        "auto_save": auto_save,
+    }
 
-    with c_right:
-        st.markdown(
-            """
-            <div class="info-card" style="border-left-color: #10b981;">
-                <b>Kiến trúc AI cốt lõi:</b> YOLOv8n (Ultralytics) suy luận thời gian thực<br>
-                <b>Hậu xử lý hình học:</b> Lọc tỷ lệ khung hình & loại trừ trùng lặp IoU NMS<br>
-                <b>Xử lý đa phương thức:</b> Hỗ trợ Ảnh tĩnh, Webcam, Luồng Video + Vạch đếm Tripwire<br>
-                <b>Hạ tầng dữ liệu & GIS:</b> SQLite3 (bảo mật SHA-256), Bản đồ số Đà Nẵng & Xuất biên bản PDF chuẩn hành chính theo Nghị định 123/2021/NĐ-CP
-            </div>
-            """,
-            unsafe_allow_html=True,
-        )
+
+def main():
+    st.set_page_config(page_title="DAU ULTRA-ITS", page_icon="🚦", layout="wide")
+    init_storage()
+    inject_cyber_its_theme()
+
+    if "auth_user" not in st.session_state:
+        render_login_screen()
+        return
+
+    user_info = st.session_state["auth_user"]
+    cfg = render_inference_sidebar(user_info)
+
+    render_top_banner_and_clock(
+        "Đại học Kiến trúc Đà Nẵng • Khoa Công nghệ Thông tin • GVHD: TS. Đỗ Phúc Hảo",
+        cfg["camera_loc"],
+    )
+
+    try:
+        model = load_model(cfg["weights_path"])
+    except Exception as exc:
+        st.error(f"Không thể tải mô hình từ '{cfg['weights_path']}': {exc}")
+        st.stop()
+
+    df = fetch_violations_df()
+    render_telemetry_strip(df, cfg)
+
+    tab1, tab2, tab3, tab4, tab5 = st.tabs(
+        [
+            "Nhận diện Ảnh / Webcam",
+            "Video ByteTrack & Tripwire",
+            "Bản đồ GIS & Thống kê",
+            "Hồ sơ SQLite3 & PDF",
+            "Thông tin đề tài",
+        ]
+    )
+
+    with tab1:
+        render_detection_page(model, cfg)
+    with tab2:
+        render_video_page(model, cfg)
+    with tab3:
+        render_gis_stats_page(df)
+    with tab4:
+        render_records_pdf_page(df)
+    with tab5:
+        render_about_page()
+
+
+if __name__ == "__main__":
+    main()
